@@ -70,6 +70,10 @@ nano config.json
 - `"port": 8123` — keep; binds `0.0.0.0` so LAN devices can reach it
 - `"api_key": "..."` — set one if other devices share your WiFi
 - `"max_containers": 2` — good default on phones
+- `"auto_captcha": {"enabled": true, "rounds": 2, "on_act": true, "auto_submit": true}` —
+  zero-touch captcha solving (on by default; captchas auto-solve on every navigation)
+- `"captcha_solver": {"provider": "2captcha|capsolver", "api_key": "..."}` —
+  optional: makes image/text captchas fully automatic too
 
 ## 7. Start (auto-starts API + HTTP MCP + console)
 
@@ -146,7 +150,7 @@ proot-distro login ubuntu -- bash -c \
   "cd /root/phantom-browser && python3 tests/test_api.py"
 ```
 
-Expect `42 passed / 0 failed` (first run creates containers; give it ~2 min).
+Expect `44 passed / 0 failed` (first run creates containers; give it ~2 min).
 
 ## Troubleshooting
 
