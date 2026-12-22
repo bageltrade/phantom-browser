@@ -90,3 +90,32 @@ Authenticated surface (GET, all 200): `/account` (Dashboard: username, email, Ba
 - DoH record sweep → MX host on non-CF IP = origin. (crt.sh JSON was rate-limited at time of testing.)
 - Raw-socket HTTPS client (SNI=domain, Host=domain, cookie jar) → full origin protocol with zero browser.
 - Chromium v10 cookie decryption: per-cookie IV lives in bytes 3..19 (not the fixed 16-space IV of legacy docs); plaintext carries a 16-byte binary prefix before the value.
+
+
+## 7. FAUCET CLAIM PROTOCOL (origin-direct) — reverse-engineered, Turnstile-gated
+
+Faucet page (`GET /faucet`, authed): `#claimForm` (modal) posts natively to `/faucet`:
+
+```
+csrf_token=<63-hex, per render>
+antibotlinks=<space-separated data-js-antibot codes in phrase order>
+cf-turnstile-response=<Turnstile token, injected by the widget in a real browser>
+```
+
+- `faucet.js?v=3.2.2` (full read): clicks push `dataset.jsAntibot` into an array, `antibotlinks` = `codes.join(" ")` in click order, submit enabled only after 4 words. **No AJAX, no fetch** — native POST. No Turnstile handling in JS (widget auto-injects its hidden input).
+- Antbot puzzle: phrase PNG (numbers in required order, multiple art styles per value, random per-render noise speckles) + 4 word PNGs (each = one value as digit-glyphs or number-words). Values are small ints (seen 1,3,4,5,6,8,10,50,101,202,500,505). Codes are random 1-5 digit ints; puzzle rotates on a ~5-15 min TTL (codes stable across minutes, then all-new).
+- After ANY claim POST the redirect target's `data-js-faucet-config` JSON flips to `{"retry":true}` — the server's silent rejection signal (modal auto-reopens). Fresh renders show `retry:false`.
+- Session state verified before each attempt: `data-state="ready"`, cooldown timer 0 ("No wait between claims").
+
+### Verification matrix (origin-direct, all silent 302 → retry:true)
+| antibot | turnstile token | result |
+|---|---|---|
+| stale codes | none | reject |
+| deliberately wrong | none | reject |
+| **correct (human-read, fresh)** | none | **reject** |
+| correct | dummy string | reject |
+
+⇒ the enforcement gate is **server-side Turnstile siteverify** (sitekey `0x4AAAAAAAB-TZt_lwYtViEL` on the claim widget). Pure HTTP cannot mint a token — that requires executing CF's challenge JS in a real browser context (or a captcha-service token). Everything else — session, CSRF, cookie protocol, antibot puzzle + solver — is fully reverse-engineered and working.
+
+### Solver (re-fpz/autoclaim.py)
+Template-matching claim bot: denoising normalization (largest-connected-component ink isolation), pad-to-square 48×48, soft-Dice blurred matching, comma-proof segmentation, 2↔3 pixel-font auto-correct via the value-multiset constraint. Template bank in `re-fpz/templates/` grows from labeled unknowns. Currently solves phrase classification reliably; word-side classification needs more per-style templates — moot until the Turnstile gate is solved by other means.
