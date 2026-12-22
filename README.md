@@ -150,6 +150,30 @@ Each container = its own persistent profile + optional proxy + seeded identity
 `max_containers` (oldest evicted), idle reaper closes cold containers. Headless
 Chrome trees are memory-hungry; on a 2 GB box keep ≤ 2-3 concurrent.
 
+## Live-fire validation (v0.3.1)
+
+Real captcha sites, one container, full cascade (December 2026 session):
+
+| live target | result |
+|---|---|
+| `nowsecure.nl` (CF Turnstile) | **cleared** — repeated runs, passive |
+| `2captcha.com/demo/cloudflare-turnstile` | **solved** — detected `turnstile` (was mislabeled `awswaf` before the fix), passive + click, response token captured |
+| `2captcha.com/demo/recaptcha-v2` | detected `recaptcha-v2`, pierce-clicks land, honest agent handoff |
+| `google.com/recaptcha/api2/demo` | detected `recaptcha-v2`, checkbox clicked, **challenge dialog opened live** ("select all squares with bicycles"), full dialog captured, tiles selected via coordinates, VERIFY processed, dialog closed |
+
+Fixes this round: detection precedence (a dedicated widget now beats incidental
+keyword mentions — pages that merely *talk about* captchas no longer mislabel);
+AWS WAF requires real DOM evidence (`captcha.awswaf.com` script/iframe, not
+page text); reCAPTCHA v2-vs-v3 classified by element evidence
+(`.grecaptcha-badge` / `data-size="invisible"`), never page copy;
+`/captcha/current` captures the **full challenge dialog** (largest captcha
+iframe via CDP quads) instead of the small anchor box; the agent phase
+auto-(re)opens the challenge dialog for recaptcha-v2/hcaptcha so the calling
+agent always receives a live challenge. Ground truth from the live run: the
+mechanics are all proven; completing a Google image round needs a fast vision
+client (challenge expires after ~2 idle minutes — a MCP client with vision
+runs the capture→select→verify loop at API speed) or a configured solver API.
+
 ## Tests
 
 ```bash

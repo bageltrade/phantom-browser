@@ -48,7 +48,7 @@ def _load_cfg():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "phantom/0.3.0"
+    server_version = "phantom/0.3.1"
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             elif path == "/health":
                 self._json({"ok": True, "service": "phantom-browser",
-                            "version": "0.3.0", "engine": ENGINE.engine_name,
+                            "version": "0.3.1", "engine": ENGINE.engine_name,
                             "chrome": ENGINE.version,
                             "containers": ENGINE.container_ids(),
                             "solver": (ENGINE.solver.provider or "none") +

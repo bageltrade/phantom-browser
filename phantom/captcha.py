@@ -36,28 +36,38 @@ DETECT_JS = r"""
     out.type = "turnstile";
     const sk = (html.match(/data-sitekey=["']([\w-]{20,60})["']/) || [])[1];
     if (sk) out.sitekey = sk;
+    push("turnstile", '.cf-turnstile, [class*="cf-turnstile"], iframe[src*="challenges.cloudflare.com"]');
   }
   // reCAPTCHA v2 / v3
-  const rc = document.querySelector('.g-recaptcha, iframe[src*="recaptcha"], #recaptcha, [data-sitekey].g-recaptcha');
+  const rc = out.type === "none" &&
+    document.querySelector('.g-recaptcha, iframe[src*="recaptcha"], #recaptcha, [data-sitekey].g-recaptcha');
   if (rc) {
-    out.type = /badge|v3|invisible/i.test(html.slice(0, 20000)) ? "recaptcha-v3" : "recaptcha-v2";
+    // v3 = badge element or invisible rendering; v2 = anchor/checkbox widget
+    const v3 = document.querySelector('.grecaptcha-badge') ||
+      document.querySelector('[data-size="invisible"]');
+    out.type = v3 ? "recaptcha-v3" : "recaptcha-v2";
     const el = document.querySelector('[data-sitekey]');
     if (el) out.sitekey = el.getAttribute("data-sitekey");
+    push(out.type, '.g-recaptcha, iframe[src*="recaptcha"], #recaptcha');
   }
   // hCaptcha
-  if (document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')) {
+  if (out.type === "none" && document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')) {
     out.type = "hcaptcha";
     const el = document.querySelector('[data-sitekey]');
     if (el) out.sitekey = el.getAttribute("data-sitekey");
+    push("hcaptcha", '.h-captcha, iframe[src*="hcaptcha.com"]');
   }
   // GeeTest
-  if (document.querySelector('.geetest_panel, [class*="geetest"]')) {
+  if (out.type === "none" && document.querySelector('.geetest_panel, [class*="geetest"]')) {
     out.type = "geetest";
     const m = html.match(/gt\s*[:=]\s*["']([\w]{20,60})["']/);
     if (m) out.sitekey = m[1];
+    push("geetest", '[class*="geetest_box"], .geetest_panel, [class*="geetest"]');
   }
-  // AWS WAF
-  if (/awswaf|captcha\.awswaf\.com/i.test(html)) out.type = "awswaf";
+  // AWS WAF: only on real widget evidence, only when nothing else claimed
+  if (out.type === "none" &&
+      document.querySelector('script[src*="captcha.awswaf.com"], iframe[src*="captcha.awswaf.com"], [class*="awswaf"], [id*="awswaf"]'))
+    out.type = "awswaf";
   // plain image / text captcha forms
   const img = document.querySelector('img[src*="captcha"], img[id*="captcha"], img[class*="captcha"]');
   if (out.type === "none" && img) {
@@ -217,15 +227,47 @@ def submit_text(engine, sid, text, input_selector=None):
     return engine.act(sid, acts)
 
 
-def widget_screenshot(page):
-    """Screenshot just the captcha widget region (for agent-in-the-loop)."""
-    det = detect(page)
-    if not det.get("widgets"):
+CHALLENGE_QUAD_JS = r"""
+() => {
+  // biggest visible captcha iframe (challenge dialog / anchor) as page-absolute box
+  const frames = [...document.querySelectorAll('iframe')]
+    .map(f => { try { const b = f.getBoundingClientRect();
+      return {src: f.src || "", x: b.x, y: b.y, w: b.width, h: b.height}; }
+      catch (e) { return null; } })
+    .filter(f => f && f.w > 60 && f.h > 60 &&
+      /challenges\.cloudflare\.com|recaptcha\/api2\/(bframe|anchor)|hcaptcha\.com\/captcha|geetest/i.test(f.src));
+  if (!frames.length) return null;
+  frames.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+  const f = frames[0];
+  return {x: f.x, y: f.y, w: f.w, h: f.h, src: f.src.slice(0, 80)};
+}
+"""
+
+
+def challenge_region(page):
+    """Page-absolute box of the largest captcha iframe (challenge dialog)."""
+    try:
+        return page.evaluate(CHALLENGE_QUAD_JS)
+    except Exception:
         return None
-    w = sorted(det["widgets"], key=lambda x: -(x["w"] * x["h"]))[0]
-    pad = 10
-    clip = {"x": max(0, w["x"] - pad), "y": max(0, w["y"] - pad),
-            "width": min(2000, w["w"] + 2 * pad), "height": min(2000, w["h"] + 2 * pad)}
+
+
+def widget_screenshot(page):
+    """Screenshot the captcha challenge region for agent-in-the-loop.
+    Prefers the largest captcha iframe (full challenge dialog incl. grid +
+    verify button); falls back to detected widget geometry."""
+    region = challenge_region(page)
+    if not region:
+        det = detect(page)
+        widgets = det.get("widgets") or []
+        if not widgets:
+            return None
+        w = sorted(widgets, key=lambda x: -(x["w"] * x["h"]))[0]
+        region = {"x": w["x"], "y": w["y"], "w": w["w"], "h": w["h"]}
+    pad = 8
+    clip = {"x": max(0, region["x"] - pad), "y": max(0, region["y"] - pad),
+            "width": min(2000, region["w"] + 2 * pad),
+            "height": min(2000, region["h"] + 2 * pad)}
     return base64.b64encode(page.screenshot(clip=clip)).decode()
 
 
@@ -333,6 +375,29 @@ def slider_target(page):
         return page.evaluate(SLIDER_JS)
     except Exception:
         return None
+
+
+TOKEN_OK_JS = r"""
+() => {
+  const sels = ['textarea[name="cf-turnstile-response"]', 'input[name="cf-turnstile-response"]',
+                '#g-recaptcha-response', 'textarea#g-recaptcha-response',
+                '[name="h-captcha-response"]', '[name="g-recaptcha-response"]',
+                'textarea[name="h-captcha-response"]'];
+  for (const s of sels) {
+    const el = document.querySelector(s);
+    if (el && (el.value || "").length > 20) return true;
+  }
+  return false;
+}
+"""
+
+
+def token_present(page):
+    """True when a captcha response token field carries a real token."""
+    try:
+        return bool(page.evaluate(TOKEN_OK_JS))
+    except Exception:
+        return False
 
 
 def page_success(page):

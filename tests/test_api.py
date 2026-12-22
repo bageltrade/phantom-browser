@@ -38,7 +38,7 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.0", str(h))
+check("health.version", h.get("version") == "0.3.1", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== containers ==")

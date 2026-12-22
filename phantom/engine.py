@@ -459,6 +459,8 @@ class Engine:
             det = CAP.detect(page) or {}
             if det.get("type", "none") == "none":
                 return True
+            if CAP.token_present(page):
+                return True
             if before_type == "turnstile" and page.evaluate(CF_REAL_WIDGET_JS):
                 st = self._cf_state(page)
                 if st in ("pass", "pass-with-widget"):
@@ -471,7 +473,7 @@ class Engine:
         """Layered per-type captcha cascade. Returns a report dict with an
         attempts trace: passive → click/pierce → math/slider → solver → agent."""
         report = {"detected": None, "strategy": None, "solved": False,
-                  "note": "", "sitekey": None, "attempts": []}
+                  "note": "", "sitekey": None, "attempts": [], "token": False}
         det = CAP.detect(page) or {}
         kind = det.get("type", "none")
         report["detected"] = kind
@@ -483,7 +485,8 @@ class Engine:
         url = page.url
 
         def ok(strategy):
-            report.update(solved=True, strategy=strategy)
+            report.update(solved=True, strategy=strategy,
+                          token=bool(CAP.token_present(page)))
             return report
 
         def budget():
@@ -563,6 +566,13 @@ class Engine:
                               "arithmetic questions are auto-solved above")
 
         # ---- 4. agent-in-the-loop -------------------------------------------
+        if kind in ("recaptcha-v2", "hcaptcha") and not CAP.challenge_region(page):
+            # challenge dialog not open (expired/closed): re-click the anchor
+            # checkbox so the calling agent always gets a live challenge
+            markers = self.IFRCAME_MARKERS.get(kind) or []
+            if markers:
+                self._cdp_pierce_click(page, markers)
+                page.wait_for_timeout(2500)
         shot = CAP.widget_screenshot(page)
         if shot:
             report["strategy"] = "agent"
