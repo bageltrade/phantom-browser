@@ -676,6 +676,12 @@ class Engine:
                     page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
                 except Exception:
                     nav_ok = False
+                    # failed navigations (bad file://, unreachable hosts) can
+                    # leave the context mid-destroy; settle before evaluating
+                    try:
+                        page.wait_for_timeout(1500)
+                    except Exception:
+                        pass
                 PASS_STATES = ("pass", "pass-with-widget")
                 state = self._cf_state(page)
                 cf = "none" if state == "pass" else \
@@ -722,7 +728,14 @@ class Engine:
                         "cf": cf, "captcha": cap_report,
                         "text_len": len(text), "text": text[:4000],
                         "screenshot_b64": shot_b64}
-            return self._submit_recover(c, run, timeout=300)
+            try:
+                return self._submit_recover(c, run, timeout=300)
+            except Exception as e:
+                # unrecoverable browser failure: structured degradation, not HTTP 500
+                return {"ok": False, "container": c["id"], "requested": url,
+                        "error": f"{type(e).__name__}: {str(e)[:200]}",
+                        "cf": c.get("last_cf", "unknown"), "captcha": None,
+                        "text": "", "text_len": 0, "screenshot_b64": ""}
 
     def act(self, cid, actions):
         with self.lock:
@@ -846,7 +859,11 @@ class Engine:
                                             "error": str(e)[:200]})
                 return {"ok": all(r["ok"] for r in results), "container": c["id"],
                         "results": results}
-            return self._submit_recover(c, run, timeout=300)
+            try:
+                return self._submit_recover(c, run, timeout=300)
+            except Exception as e:
+                return {"ok": False, "container": c["id"], "results": [],
+                        "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     def screenshot(self, cid, mode="viewport", selector=None, rect=None):
         with self.lock:
@@ -955,7 +972,11 @@ class Engine:
                         report["widget_screenshot_b64"] = shot
                 c["last_captcha"] = report
                 return {"container": cid, **report}
-            return self._submit_recover(c, run, timeout=420)
+            try:
+                return self._submit_recover(c, run, timeout=420)
+            except Exception as e:
+                return {"container": cid, "detected": "error", "solved": False,
+                        "note": f"{type(e).__name__}: {str(e)[:200]}"}
 
     def captcha_submit(self, cid, text=None, token=None, input_selector=None):
         with self.lock:

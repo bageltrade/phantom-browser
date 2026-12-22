@@ -1,24 +1,41 @@
 #!/usr/bin/env python3
-"""phantom-browser v0.3.0 API battery: multi-container, screenshot modes,
-captcha cascade (7 classes, local fixtures), proxy test, error handling,
-MCP over HTTP (15 tools). Run: python3 tests/test_api.py"""
+"""phantom-browser API battery: multi-container, screenshot modes, captcha
+cascade (7 classes, local fixtures), zero-touch auto-captcha, proxy test,
+error handling, MCP over HTTP (30 tools). Run: python3 tests/test_api.py
+Works from any checkout location (fixtures resolve relative to this file)."""
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://localhost:8123"
-FIX = "file:///home/user/phantom-browser/tests/fixtures/"
+FIX = "file://" + os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "fixtures") + "/"
 PASS, FAIL = [], []
 
 
 def req(method, path, body=None, timeout=200, raw_body=None):
+    """HTTP request; on server errors returns a dict with the error body
+    instead of raising, so one failure never crashes the whole battery."""
     data = raw_body if raw_body is not None else \
         (json.dumps(body).encode() if body is not None else None)
-    r = urllib.request.urlopen(urllib.request.Request(
-        BASE + path, data=data, headers={"Content-Type": "application/json"},
-        method=method), timeout=timeout)
-    return json.loads(r.read())
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(
+            BASE + path, data=data, headers={"Content-Type": "application/json"},
+            method=method), timeout=timeout)
+        return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode()[:220]
+        except Exception:
+            detail = ""
+        return {"http_status": e.code, "error": detail}
+    except Exception as e:
+        return {"http_status": None, "error": f"{type(e).__name__}: {str(e)[:160]}"}
+
+
+print(f"battery: fixtures from {FIX}")
 
 
 def check(name, cond, detail=""):
@@ -38,8 +55,14 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.3", str(h))
+check("health.version", h.get("version") == "0.3.4", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
+
+print("== prelude: close leftover containers ==")
+for _c in (req("GET", "/containers").get("containers") or []):
+    _d = req("POST", "/container/close", {"container": _c.get("container")})
+    print(f"  closed {_c.get('container')}: {_d.get('ok')}")
+
 
 print("== containers ==")
 c1 = req("POST", "/container/new", {"id": "t-alpha", "country": "US"})
@@ -79,11 +102,14 @@ ma = req("POST", "/act", {"container": "t-alpha",
                           "actions": [{"type": "evaluate", "js": "() => localStorage.getItem('who')"}]})
 mb = req("POST", "/act", {"container": "t-beta",
                           "actions": [{"type": "evaluate", "js": "() => localStorage.getItem('who')"}]})
-check("isolation.storage", ma["results"][0]["data"] == "alpha" and mb["results"][0]["data"] == "beta",
-      f"{ma['results'][0]['data']}/{mb['results'][0]['data']}")
+ma_d = (ma.get("results") or [{}])[0].get("data")
+mb_d = (mb.get("results") or [{}])[0].get("data")
+check("isolation.storage", ma_d == "alpha" and mb_d == "beta",
+      f"{ma_d}/{mb_d} {ma.get('error', '')}")
 
 ex = req("POST", "/act", {"container": "t-alpha", "actions": [{"type": "extract_text"}]})
-check("act.extract", len(ex["results"][0].get("data") or "") > 20)
+check("act.extract", len(((ex.get("results") or [{}])[0].get("data") or "")) > 20,
+      ex.get("error", ""))
 
 print("== screenshot modes ==")
 ok, n = png_ok("container=t-alpha")
@@ -119,7 +145,8 @@ for name, fname, want, strats in CASES:
     succ = "success" in (ct.get("text") or "").lower()
     strat = (cap.get("strategy") or "?").split(":")[0]
     check(name, cap.get("solved") and succ and strat in strats and cap.get("detected") == want,
-          f"det={cap.get('detected')} strat={strat} solved={cap.get('solved')} succ={succ}")
+          f"det={cap.get('detected')} strat={strat} solved={cap.get('solved')} succ={succ} "
+          f"http={r.get('http_status')} {r.get('error', '')[:120]}")
 
 cc = req("GET", "/captcha/current?container=t-alpha")
 check("captcha.current", cc.get("container") == "t-alpha" and "widgets" in cc)
@@ -141,21 +168,17 @@ check("proxy.test", pt.get("proxy", {}).get("mode") == "direct" and "exit" in pt
       json.dumps(pt)[:120])
 
 print("== error handling ==")
-try:
-    req("GET", "/fp?container=does-not-exist")
-    check("err.unknown-container", False, "no 404 raised")
-except urllib.error.HTTPError as e:
-    check("err.unknown-container", e.code == 404 and "error" in json.loads(e.read()))
-try:
-    req("POST", "/goto", raw_body=b"{not json")
-    check("err.invalid-json", False, "no 400 raised")
-except urllib.error.HTTPError as e:
-    check("err.invalid-json", e.code == 400)
+r = req("GET", "/fp?container=does-not-exist")
+check("err.unknown-container", r.get("http_status") == 404 and "error" in r,
+      json.dumps(r)[:120])
+r = req("POST", "/goto", raw_body=b"{not json")
+check("err.invalid-json", r.get("http_status") == 400 and "error" in r,
+      json.dumps(r)[:120])
 a = req("POST", "/act", {"container": "t-alpha", "actions": [{"type": "explode"}]})
 check("err.unknown-action", a.get("ok") is False and
       "unknown action" in a["results"][0].get("error", ""))
 
-print("== MCP over HTTP (15 tools) ==")
+print("== MCP over HTTP (30 tools) ==")
 r = mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
 check("mcp.initialize", r["result"]["serverInfo"]["name"] == "phantom-browser")
 r = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
