@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             elif path == "/health":
                 self._json({"ok": True, "service": "phantom-browser",
-                            "version": "0.3.5", "engine": ENGINE.engine_name,
+                            "version": "0.3.6", "engine": ENGINE.engine_name,
                             "chrome": ENGINE.version,
                             "containers": ENGINE.container_ids(),
                             "solver": (ENGINE.solver.provider or "none") +
