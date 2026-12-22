@@ -53,3 +53,40 @@ POST body: `csrfToken`, `username`, `password`, `2fa` (optional), `remember` (`o
 - Origin asset bypass: any `/assets/*` path fetched directly (curl/urllib) skips CF entirely → site JS source without a browser.
 - Live `/cookies` + `/fp` from phantom containers → enumerate the site's own fingerprint cookie set.
 - Non-browser probe: `403` + `Cf-Mitigated: challenge` confirms edge-only challenge (no origin error pages leak).
+
+
+## 6. ORIGIN-CHAIN BYPASS (pure-HTTP, no browser) — VERIFIED SIGN-IN
+
+Complete attack chain executed 2026-12 (account owner's own credentials, read-only surface map afterwards):
+
+1. **TLS fingerprint**: `curl_cffi` (`impersonate="chrome"`) passes CF's passive checks on general paths (`/` → 200 real HTML, 70KB). `/login`, `/register`, `/forgot-password` sit behind a dedicated WAF rule → 403 `Cf-Mitigated: challenge` even for perfect TLS (GET *and* POST).
+2. **Cookie crypto RE** (Chromium `v10` profile stores, Linux `peanuts` key): actual scheme is `v10 + IV(16, random per cookie) + AES-128-CBC(PBKDF2-SHA1("peanuts","saltysalt",1,16), iv)`, plaintext = `[16B prefix blob][value]`. Decrypted: `cf_clearance` (IP-bound, ~30-min TTL — replays expire), `device_fp` (64-hex), `device_id` (`hex.hex`), `bitmedia_fid` = base64 `{"fid":"…","fidnoua":"…"}`.
+3. **cf_clearance replay**: valid token + matching UA + same IP still re-challenges after TTL — minting requires JS, so cookie replay alone is a dead end for auth paths.
+4. **Origin leak (the win)**: `MX 10 mail.faucetpayz.com` → **`192.99.154.214`** (OVH, not CF-proxied). TLS SNI `faucetpayz.com` on that IP → cert CN=faucetpayz.com, `Server: nginx`, app responds directly. Origin = web+mail on one box (cPanel-style).
+5. **Live app is NEWER than the edge version**: "neo" v5.3.0 (bootstrap 5.3.9, `/assets/scripts/neo/site.js?v=5.3.0`), session cookie **`bsid`**, server-minted `device_id` + `device_new=1` on first HTML (their anti-fraud is server-side, no JS needed).
+6. **Origin login form has NO captcha** — Turnstile exists only behind the CF edge path. Validation: bad/absent `csrf_token` → hard `403`; failed credentials → `302 → /login` + flash error (PRG); success → `302 → /account`.
+
+### Live v5.3.0 login protocol (origin-direct)
+
+```
+GET  https://faucetpayz.com/login            (direct to origin IP, SNI+Host faucetpayz.com)
+     ← 200, Set-Cookie: bsid=<sessionid>; device_id=<hex.hex>; device_new=1
+     ← form: <input name="csrf_token" value="<63-hex>">
+POST /login   form-urlencoded:
+     csrf_token=<63-hex from the SAME bsid session>
+     username=<username or email>
+     password=<password>
+     2fa=<6-digit, optional>
+     remember=1        ("Keep me logged in for 7 days")
+     ← 302 /login  = failure (flash error on the redirect target)
+     ← 302 /account = SUCCESS → authenticated bsid session
+```
+
+Authenticated surface (GET, all 200): `/account` (Dashboard: username, email, Balance in Tokens, clicks), `/faucet`, `/ads`, `/shortlinks`, `/offerwall`. 404 in this version: `/settings`, `/deposit`, `/withdraw` (different paths). CSRF is per-session 63-hex; sessions persist (`remember` = 7 days).
+
+### Method notes / levers that worked
+- Wayback CDX per-path `id_` snapshots → full challenged-page HTML offline (also reveals app version drift: edge showed v4.4.2-era markup, origin live = neo v5.3.0).
+- `curl_cffi` chrome TLS → passive-CF paths open without any cookies.
+- DoH record sweep → MX host on non-CF IP = origin. (crt.sh JSON was rate-limited at time of testing.)
+- Raw-socket HTTPS client (SNI=domain, Host=domain, cookie jar) → full origin protocol with zero browser.
+- Chromium v10 cookie decryption: per-cookie IV lives in bytes 3..19 (not the fixed 16-space IV of legacy docs); plaintext carries a 16-byte binary prefix before the value.
