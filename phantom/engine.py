@@ -484,6 +484,15 @@ class Engine:
         report["detected"] = kind
         report["sitekey"] = det.get("sitekey")
         if kind == "none":
+            if state == "challenge":
+                # CF interstitial stuck with no widget: honest pending verdict,
+                # never "none-needed" (an agent reading only this block would
+                # otherwise think the page is fine)
+                report.update(solved=False, strategy="cf-pending",
+                              detected="cf-managed",
+                              note="cloudflare interstitial active, no widget "
+                                   "yet — release loop is handling it (cf verdict)")
+                return report
             report["solved"] = True
             report["strategy"] = "none-needed"
             return report
@@ -679,8 +688,9 @@ class Engine:
                     "document.body.innerText.slice(0, 400).toLowerCase() : ''") or "")
             except Exception:
                 body = ""
-            if ("verification successful" in body or "waiting for" in body) \
-                    and reloads < 3:
+            if ("verification successful" in body or "waiting for" in body
+                    or "performing security verification" in body
+                    or "security verification" in body) and reloads < 3:
                 # verified but not forwarded: reload carries clearance through
                 page.wait_for_timeout(3000)
                 try:
