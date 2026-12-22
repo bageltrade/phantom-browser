@@ -167,6 +167,7 @@ Expect `44 passed / 0 failed` (first run creates containers; give it ~2 min).
 | `/container/new` hangs | phone RAM tight — close apps, set `max_containers: 1` |
 | can't reach from laptop | same WiFi? `ip addr show wlan0` for the IP; check `api_key` |
 | boot script didn't run | open Termux:Boot app once after install; check `~/.termux/boot` perms |
+| after `git pull`: battery fails `health.version` | server still runs the old code (see `uptime_s` in `/health`) — restart: `pkill -f phantom.server && ./start.sh`, rerun battery. `start.sh` alone won't help: it's idempotent and reports "already up" |
 
 Power tip: `termux-wake-lock` (in the boot script) stops Android from killing
 the server when the screen sleeps.
