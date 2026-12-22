@@ -42,6 +42,17 @@ CF_STATE_JS = r"""
 }
 """
 
+CF_REAL_WIDGET_JS = r"""
+() => {
+  const el = document.querySelector('.cf-turnstile, [class*="cf-turnstile"]');
+  if (el) {
+    const sk = (el.getAttribute && el.getAttribute("data-sitekey")) || "";
+    if (!/^sim-key/.test(sk)) return true;   // sims carry sim-key-*
+  }
+  return !!document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+}
+"""
+
 TEXT_JS = r"""
 () => {
   const c = document.body ? document.body.cloneNode(true) : document.createElement("div");
@@ -155,7 +166,8 @@ class Engine:
             container = {
                 "id": cid, "engine": eng, "proxy": pr, "proxy_str": proxy_str,
                 "identity": ident, "persistent": bool(persistent),
-                "created": time.time(), "last_used": time.time(),
+                "viewport": viewport, "created": time.time(),
+                "last_used": time.time(),
                 "last_cf": "none", "last_captcha": None, "geo": None,
             }
             self._launch(container, viewport)
@@ -266,8 +278,16 @@ class Engine:
     def _cf_state(self, page):
         return page.evaluate(CF_STATE_JS)
 
-    def _try_turnstile(self, page):
-        """CDP-pierce the closed shadow root, click the checkbox like a human."""
+    IFRCAME_MARKERS = {
+        "turnstile": ["challenges.cloudflare.com"],
+        "recaptcha-v2": ["recaptcha/api2/anchor", "recaptcha/api2/bframe", "recaptcha-sim"],
+        "hcaptcha": ["hcaptcha.com/captcha", "hcaptcha-sim"],
+        "geetest": ["geetest-sim"],
+    }
+
+    def _cdp_pierce_click(self, page, markers, min_w=40, min_h=20, inset_x=20):
+        """CDP-pierce (closed shadow roots incl.) to find an IFRAME whose src
+        contains any marker, and click inside it like a human. Returns bool."""
         try:
             cdp = page.context.new_cdp_session(page)
             doc = cdp.send("DOM.getDocument", {"depth": -1, "pierce": True})
@@ -280,7 +300,7 @@ class Engine:
                     attrs = node.get("attributes", [])
                     for i, a in enumerate(attrs):
                         if a == "src" and i + 1 < len(attrs) and \
-                                "challenges.cloudflare.com" in attrs[i + 1]:
+                                any(m in attrs[i + 1] for m in markers):
                             target["nodeId"] = node.get("nodeId")
                             return
                 for ch in (node.get("children") or []):
@@ -297,13 +317,13 @@ class Engine:
             for q in quads["quads"]:
                 xs = [q[i] for i in range(0, len(q), 2)]
                 ys = [q[i + 1] for i in range(0, len(q), 2)]
-                if max(xs) - min(xs) > 50 and max(ys) - min(ys) > 25:
+                if max(xs) - min(xs) > min_w and max(ys) - min(ys) > min_h:
                     best = (min(xs), min(ys), max(ys))
                     break
             if not best:
                 return False
             x0, y0, y1 = best
-            cx, cy = x0 + 20, (y0 + y1) / 2
+            cx, cy = x0 + inset_x, (y0 + y1) / 2
             try:
                 cdp.detach()
             except Exception:
@@ -316,69 +336,244 @@ class Engine:
         except Exception:
             return False
 
+    def _try_turnstile(self, page):
+        """Cloudflare Turnstile: pierce the closed shadow root, click checkbox."""
+        return self._cdp_pierce_click(page, self.IFRCAME_MARKERS["turnstile"])
+
+    def _try_geometry_click(self, page):
+        """Click the widget element itself (div overlays, simulated widgets)."""
+        try:
+            tgt = CAP.geometry_click_target(page)
+            if not tgt:
+                return False
+            self._human_move(page, tgt["x"], tgt["y"])
+            page.mouse.down()
+            page.wait_for_timeout(50 + random.randrange(80))
+            page.mouse.up()
+            return True
+        except Exception:
+            return False
+
+    def _try_slider(self, page):
+        """GeeTest-style slider: humanized drag with overshoot and settle."""
+        try:
+            tgt = CAP.slider_target(page)
+            if not tgt:
+                return False
+            x, y, dist = tgt["x"], tgt["y"], tgt["drag_px"]
+            self._human_move(page, x, y)
+            page.mouse.down()
+            steps = random.randint(18, 30)
+            overshoot = random.uniform(6, 14)
+            for i in range(steps):
+                f = (i + 1) / steps
+                # ease-out with per-step jitter
+                dx = (dist + overshoot) * (1 - (1 - f) ** 2) \
+                     + random.uniform(-1.2, 1.2)
+                dy = random.uniform(-1.5, 1.5)
+                page.mouse.move(x + dx, y + dy)
+                page.wait_for_timeout(random.randint(9, 26))
+            page.wait_for_timeout(random.randint(80, 160))
+            for _ in range(random.randint(3, 6)):   # settle back past target
+                page.mouse.move(x + dist + random.uniform(-1, 1), y)
+                page.wait_for_timeout(random.randint(20, 50))
+            page.wait_for_timeout(random.randint(90, 180))
+            page.mouse.up()
+            return True
+        except Exception:
+            return False
+
+    def _solve_math(self, page):
+        """Arithmetic/text captcha: parse, compute, type, submit. Returns answer."""
+        try:
+            q = CAP.math_target(page)
+            ans = CAP.parse_math((q or {}).get("question"))
+            if ans is None:
+                return None
+            inp_sel = (q or {}).get("input") or "input[type='text']"
+            loc = page.locator(inp_sel).first
+            loc.wait_for(timeout=6000)
+            loc.click(timeout=6000)
+            for ch in str(ans):
+                page.keyboard.type(ch)
+                page.wait_for_timeout(random.randint(30, 110))
+            page.keyboard.press("Enter")
+            return ans
+        except Exception:
+            return None
+
+    CRASH_MARKERS = ("target crashed", "target closed", "session closed",
+                     "has been closed", "browser has disconnected",
+                     "target page, context or browser")
+
+    def _is_crash(self, e):
+        s = str(e).lower()
+        return any(m in s for m in self.CRASH_MARKERS)
+
+    def _relaunch_container(self, c):
+        """Rebuild a crashed container's Chrome context, same identity/proxy."""
+        try:
+            old = c.get("ctx")
+            if old:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        c["ctx"] = None
+        c["page"] = None
+        self._launch(c, c.get("viewport"))
+        c["relaunched"] = time.time()
+
+    def _submit_recover(self, c, fn, timeout):
+        """Run fn(page) on the worker; on browser crash relaunch and retry once."""
+        def job(page=None):
+            try:
+                return fn(page or c["page"])
+            except Exception as e:
+                if self._is_crash(e):
+                    self._relaunch_container(c)
+                    return fn(c["page"])
+                raise
+        return self.worker.submit(job, timeout=timeout)
+
+    def captcha_current(self, cid):
+        """Widget-region screenshot for agent-in-the-loop solving."""
+        with self.lock:
+            c = self.get(cid)
+            c["last_used"] = time.time()
+
+            def run(page=None):
+                shot = CAP.widget_screenshot(page or c["page"])
+                det = CAP.detect(page or c["page"]) or {}
+                return {"container": c["id"], "type": det.get("type", "none"),
+                        "widgets": det.get("widgets", []),
+                        "widget_screenshot_b64": shot}
+            return self.worker.submit(run, timeout=90)
+
+    def _cleared(self, page, before_type):
+        """Verify a captcha actually cleared: widget gone, success marker, or
+        (Turnstile only) a pass state from the CF state machine."""
+        try:
+            det = CAP.detect(page) or {}
+            if det.get("type", "none") == "none":
+                return True
+            if before_type == "turnstile" and page.evaluate(CF_REAL_WIDGET_JS):
+                st = self._cf_state(page)
+                if st in ("pass", "pass-with-widget"):
+                    return True
+            return CAP.page_success(page)
+        except Exception:
+            return False
+
     def _solve_captcha(self, c, page, state, deadline):
-        """Layered captcha strategy cascade. Returns a report dict."""
+        """Layered per-type captcha cascade. Returns a report dict with an
+        attempts trace: passive → click/pierce → math/slider → solver → agent."""
         report = {"detected": None, "strategy": None, "solved": False,
-                  "note": "", "sitekey": None}
+                  "note": "", "sitekey": None, "attempts": []}
         det = CAP.detect(page) or {}
-        report["detected"] = det.get("type", "none")
+        kind = det.get("type", "none")
+        report["detected"] = kind
         report["sitekey"] = det.get("sitekey")
-        if det.get("type", "none") == "none":
+        if kind == "none":
             report["solved"] = True
             report["strategy"] = "none-needed"
             return report
         url = page.url
-        # 1. passive — CF managed challenges often resolve alone
-        if det["type"] == "turnstile" and state == "challenge":
-            waited = 0
-            while time.time() < deadline and waited < 12:
-                page.wait_for_timeout(2000)
-                waited += 2
-                st = self._cf_state(page)
-                if st in ("pass", "pass-with-widget"):
-                    report.update(solved=True, strategy="passive")
-                    return report
-        # 2. click — checkbox widgets (CDP pierce + human press)
-        for attempt in range(4):
-            if time.time() > deadline:
+
+        def ok(strategy):
+            report.update(solved=True, strategy=strategy)
+            return report
+
+        def budget():
+            return max(0.0, deadline - time.time())
+
+        # ---- 1. passive settle (managed challenges often clear alone) ------
+        passive_wait = {"awswaf": 20, "turnstile": 12, "recaptcha-v3": 8}.get(kind, 6)
+        waited = 0
+        while budget() > 0 and waited < passive_wait:
+            page.wait_for_timeout(2000)
+            waited += 2
+            if self._cleared(page, kind):
+                return ok("passive")
+        report["attempts"].append(f"passive:{waited}s")
+
+        # ---- 2. click family: CDP pierce → geometry click ------------------
+        click_budget = {"turnstile": 4, "recaptcha-v2": 3, "hcaptcha": 3,
+                        "geetest": 2, "image": 1, "awswaf": 1}.get(kind, 2)
+        # CF resets verification if the spinner is clicked mid-verify:
+        # ≥9s between turnstile clicks, 9s post-click settle. Others: brisk.
+        gap = 9.0 if kind == "turnstile" else 1.5
+        markers = self.IFRCAME_MARKERS.get(kind)
+        for attempt in range(click_budget):
+            if budget() <= gap + 1:
                 break
-            if self._try_turnstile(page):
-                report["strategy"] = "click"
-                page.wait_for_timeout(3500)
-                det2 = CAP.detect(page) or {}
-                st = self._cf_state(page)
-                if det2.get("type", "none") == "none" or st in ("pass", "pass-with-widget"):
-                    report["solved"] = True
-                    return report
-            page.wait_for_timeout(3000)
-        # 3. solver — commercial token solvers
+            clicked = False
+            if markers:
+                clicked = self._cdp_pierce_click(page, markers)
+            if not clicked:
+                clicked = self._try_geometry_click(page)
+            if clicked:
+                report["attempts"].append(f"click#{attempt + 1}")
+                page.wait_for_timeout(int(gap * 1000) + random.randrange(800))
+                if self._cleared(page, kind):
+                    return ok("click")
+            page.wait_for_timeout(int(gap * 1000) + random.randrange(1200))
+
+        # ---- 2b. type-specific interactive solvers -------------------------
+        if kind == "image":
+            ans = self._solve_math(page)
+            if ans is not None:
+                report["attempts"].append(f"math:{ans}")
+                page.wait_for_timeout(2200)
+                if self._cleared(page, kind):
+                    return ok("math")
+        if kind == "geetest":
+            for attempt in range(2):
+                if budget() <= 0:
+                    break
+                if self._try_slider(page):
+                    report["attempts"].append(f"slider#{attempt + 1}")
+                    page.wait_for_timeout(2500)
+                    if self._cleared(page, kind):
+                        return ok("slider")
+
+        # ---- 3. commercial solver (2captcha / capsolver) --------------------
         if self.solver.ready and det.get("sitekey") and \
-                det["type"] in ("turnstile", "hcaptcha", "recaptcha-v2",
-                                "recaptcha-v3", "geetest"):
+                kind in ("turnstile", "hcaptcha", "recaptcha-v2",
+                         "recaptcha-v3", "geetest"):
             try:
-                token = self.solver.solve_token(det["type"], det["sitekey"], url,
+                token = self.solver.solve_token(kind, det["sitekey"], url,
                                                 c.get("proxy") or None)
                 res = page.evaluate(CAP.INJECT_TOKEN_JS, token)
-                report.update(strategy=f"solver:{self.solver.provider}",
-                              solved=bool(res.get("filled")),
-                              note=f"filled={res.get('filled')} cb={res.get('callbacks')}")
+                report["attempts"].append(f"solver:{self.solver.provider}")
+                report["note"] = f"filled={res.get('filled')} cb={res.get('callbacks')}"
                 if res.get("filled"):
                     page.wait_for_timeout(2500)
-                    det3 = CAP.detect(page) or {}
-                    report["solved"] = det3.get("type", "none") == "none" or \
-                        self._cf_state(page) in ("pass", "pass-with-widget")
-                return report
+                    if self._cleared(page, kind):
+                        return ok(f"solver:{self.solver.provider}")
             except Exception as e:
                 report["note"] = f"solver failed: {str(e)[:120]}"
-        # 4. agent-in-the-loop — hand widget image to the calling agent
+        elif kind == "recaptcha-v3":
+            report["note"] = ("v3 is score-based/invisible: needs solver API for a "
+                              "token, or browse normally — no widget to attack")
+        elif kind == "image" and not self.solver.ready:
+            report["note"] = ("configure captcha_solver for OCR of image text; "
+                              "arithmetic questions are auto-solved above")
+
+        # ---- 4. agent-in-the-loop -------------------------------------------
         shot = CAP.widget_screenshot(page)
         if shot:
             report["strategy"] = "agent"
+            report["widget_screenshot_b64"] = shot
             report["note"] = report["note"] or \
-                "widget screenshot available via /captcha/current — agent answers, then /captcha/submit"
+                ("widget screenshot captured — agent answers, then POST /captcha/submit "
+                 "{text} or {token}")
         if not report["solved"]:
             report["note"] = report["note"] or \
                 ("no solver configured" if not self.solver.ready else "all strategies exhausted")
+        report["attempts"] = report["attempts"][-6:]
         return report
 
     # ---------------- public API ------------------------------------------
@@ -386,9 +581,9 @@ class Engine:
         with self.lock:
             c = self.get(cid)
 
-            def run():
+            def run(page=None):
                 self._touch(c)
-                page = c["page"]
+                page = page or c["page"]
                 nav_ok = True
                 try:
                     page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
@@ -435,15 +630,15 @@ class Engine:
                         "cf": cf, "captcha": cap_report,
                         "text_len": len(text), "text": text[:4000],
                         "screenshot_b64": shot_b64}
-            return self.worker.submit(run, timeout=300)
+            return self._submit_recover(c, run, timeout=300)
 
     def act(self, cid, actions):
         with self.lock:
             c = self.get(cid)
 
-            def run():
+            def run(page=None):
                 self._touch(c)
-                page = c["page"]
+                page = page or c["page"]
                 results = []
                 for idx, a in enumerate(actions or []):
                     t = a.get("type")
@@ -514,7 +709,7 @@ class Engine:
                             break
                 return {"ok": all(r["ok"] for r in results), "container": c["id"],
                         "results": results}
-            return self.worker.submit(run, timeout=300)
+            return self._submit_recover(c, run, timeout=300)
 
     def screenshot(self, cid, mode="viewport", selector=None, rect=None):
         with self.lock:
@@ -608,9 +803,9 @@ class Engine:
         with self.lock:
             c = self.get(cid)
 
-            def run():
+            def run(page=None):
                 self._touch(c)
-                page = c["page"]
+                page = page or c["page"]
                 state = self._cf_state(page)
                 report = self._solve_captcha(
                     c, page, state,
@@ -621,23 +816,50 @@ class Engine:
                         report["widget_screenshot_b64"] = shot
                 c["last_captcha"] = report
                 return {"container": cid, **report}
-            return self.worker.submit(run, timeout=300)
+            return self._submit_recover(c, run, timeout=300)
 
     def captcha_submit(self, cid, text=None, token=None, input_selector=None):
         with self.lock:
             c = self.get(cid)
 
-            def run():
-                self._touch(c)
+            def run(page=None):
+                page = page or c["page"]
                 if token:
-                    res = c["page"].evaluate(CAP.INJECT_TOKEN_JS, token)
-                    return {"ok": bool(res.get("filled")), "injected": res}
+                    res = page.evaluate(CAP.INJECT_TOKEN_JS, token)
+                    page.wait_for_timeout(2500)
+                    det = CAP.detect(page) or {}
+                    cleared = det.get("type", "none") == "none" or \
+                        self._cf_state(page) in ("pass", "pass-with-widget")
+                    return {"ok": bool(res.get("filled")), "cleared": cleared,
+                            "injected": res}
                 if text:
-                    res = CAP.submit_text(self, cid, text, input_selector)
-                    return {"ok": all(r["ok"] for r in res["results"]),
-                            "results": res["results"]}
+                    sel = input_selector
+                    if not sel:
+                        det = CAP.detect(page) or {}
+                        sel = det.get("input_selector")
+                    if sel:
+                        try:
+                            loc = page.locator(sel).first
+                            loc.wait_for(timeout=6000)
+                            loc.click(timeout=6000)
+                        except Exception:
+                            pass
+                    else:
+                        page.evaluate(
+                            "() => { const i = document.querySelector("
+                            "'input[name*=\"captcha\" i], input[id*=\"captcha\" i], "
+                            "input[type=\'text\']'); if (i) i.focus(); }")
+                    for ch in str(text):
+                        page.keyboard.type(ch)
+                        page.wait_for_timeout(random.randint(30, 110))
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(2500)
+                    det2 = CAP.detect(page) or {}
+                    cleared = CAP.page_success(page) or \
+                        det2.get("type", "none") == "none"
+                    return {"ok": True, "cleared": cleared, "submitted": str(text)[:60]}
                 return {"ok": False, "error": "need text or token"}
-            return self.worker.submit(run, timeout=120)
+            return self._submit_recover(c, run, timeout=120)
 
     def fingerprint(self, cid=None):
         with self.lock:

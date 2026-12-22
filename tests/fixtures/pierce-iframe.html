@@ -1,0 +1,8 @@
+<!DOCTYPE html><html><head><title>Pierce sim</title></head><body>
+<h2>Verify</h2>
+<div class="g-recaptcha" data-sitekey="sim-key-pierce-000"></div>
+<iframe src="recaptcha-sim-anchor.html" style="width:300px;height:70px;border:1px solid #999"></iframe>
+<div id="verdict">pending</div>
+<script>window.addEventListener('message',function(e){
+  if(e.data==='SIM-SOLVED')document.getElementById('verdict').textContent='SUCCESS verified';});</script>
+</body></html>

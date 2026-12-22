@@ -14,7 +14,7 @@ import sys
 import threading
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "phantom-browser", "version": "0.2.0"}
+SERVER_INFO = {"name": "phantom-browser", "version": "0.3.0"}
 
 TOOLS = [
     {"name": "phantom_container_new", "description":
@@ -91,6 +91,10 @@ TOOLS = [
         "hcaptcha, geetest, awswaf, image — with sitekey + widget geometry.",
      "inputSchema": {"type": "object", "properties": {
         "container": {"type": "string"}}, "required": []}},
+    {"name": "phantom_captcha_current", "description":
+     "Screenshot just the captcha widget region (agent-in-the-loop): look at it, then answer via phantom_captcha_submit.",
+     "input_schema": {"type": "object", "properties": {
+         "container": {"type": "string"}}}},
     {"name": "phantom_captcha_solve", "description":
         "Run the captcha cascade now: passive wait → CDP-pierced human click "
         "→ commercial solver (2captcha/capsolver, if configured) → for image "
@@ -170,6 +174,8 @@ def call_tool(engine, name, args):
     if name == "phantom_captcha_status":
         cid = _pick_container(engine, args)
         return engine.captcha_status(cid)
+    if name == "phantom_captcha_current":
+        return engine.captcha_current(args.get("container"))
     if name == "phantom_captcha_solve":
         cid = _pick_container(engine, args)
         return engine.solve_captcha_now(cid)
@@ -274,7 +280,7 @@ def serve_stdio(engine=None):
             pass
         engine = Engine(cfg)
     print(f"[phantom-mcp] ready ({engine.engine_name} chrome {engine.version}, "
-          f"14 tools)", file=sys.stderr, flush=True)
+          f"15 tools)", file=sys.stderr, flush=True)
     for line in sys.stdin:
         line = line.strip()
         if not line:

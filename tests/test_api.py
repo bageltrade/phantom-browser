@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""phantom-browser v0.2.0 API battery: multi-container, screenshot modes,
-captcha endpoints, proxy test, MCP over HTTP. Run: python3 tests/test_api.py"""
-import base64
+"""phantom-browser v0.3.0 API battery: multi-container, screenshot modes,
+captcha cascade (7 classes, local fixtures), proxy test, error handling,
+MCP over HTTP (15 tools). Run: python3 tests/test_api.py"""
 import json
 import sys
-import time
+import urllib.error
 import urllib.request
 
 BASE = "http://localhost:8123"
+FIX = "file:///home/user/phantom-browser/tests/fixtures/"
 PASS, FAIL = [], []
 
 
-def req(method, path, body=None, timeout=180):
-    data = json.dumps(body).encode() if body is not None else None
+def req(method, path, body=None, timeout=200, raw_body=None):
+    data = raw_body if raw_body is not None else \
+        (json.dumps(body).encode() if body is not None else None)
     r = urllib.request.urlopen(urllib.request.Request(
         BASE + path, data=data, headers={"Content-Type": "application/json"},
         method=method), timeout=timeout)
@@ -24,14 +26,19 @@ def check(name, cond, detail=""):
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not cond else ""))
 
 
-def mcp(payload, timeout=180):
+def mcp(payload, timeout=200):
     return req("POST", "/mcp", payload, timeout)
+
+
+def png_ok(qs):
+    raw = urllib.request.urlopen(f"{BASE}/screenshot?{qs}", timeout=120).read()
+    return raw[:8] == b"\x89PNG\r\n\x1a\n", len(raw)
 
 
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.2.0", str(h))
+check("health.version", h.get("version") == "0.3.0", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== containers ==")
@@ -75,21 +82,13 @@ ex = req("POST", "/act", {"container": "t-alpha", "actions": [{"type": "extract_
 check("act.extract", len(ex["results"][0].get("data") or "") > 20)
 
 print("== screenshot modes ==")
-PNG = b"\x89PNG\r\n\x1a\n"
-
-
-def png_of(qs):
-    raw = urllib.request.urlopen(f"{BASE}/screenshot?{qs}", timeout=120).read()
-    return raw[:8] == PNG, len(raw)
-
-
-ok, n = png_of("container=t-alpha")
+ok, n = png_ok("container=t-alpha")
 check("shot.viewport", ok, f"{n}B")
-ok, n = png_of("container=t-alpha&mode=full")
+ok, n = png_ok("container=t-alpha&mode=full")
 check("shot.full", ok, f"{n}B")
-ok, n = png_of("container=t-alpha&mode=element&selector=p")
+ok, n = png_ok("container=t-alpha&mode=element&selector=p")
 check("shot.element", ok, f"{n}B")
-ok, n = png_of("container=t-alpha&mode=region&x=0&y=0&width=400&height=200")
+ok, n = png_ok("container=t-alpha&mode=region&x=0&y=0&width=400&height=200")
 check("shot.region", ok, f"{n}B")
 
 print("== content / cookies ==")
@@ -98,19 +97,57 @@ check("content.text", "example" in ct.get("text", "").lower())
 ck = req("GET", "/cookies?container=t-alpha")
 check("cookies.list", isinstance(ck.get("cookies"), list))
 
-print("== captcha / proxy ==")
-cs = req("POST", "/captcha/solve", {"container": "t-alpha"})
-check("captcha.solve-none", cs.get("detected") == "none" and cs.get("strategy") == "none-needed",
-      json.dumps(cs)[:120])
-pt = req("GET", "/proxy/test?container=t-alpha")
-check("proxy.test", pt.get("proxy", {}).get("mode") == "direct" and "exit" in pt, json.dumps(pt)[:120])
+print("== captcha cascade (local fixtures, one per class) ==")
+CASES = [
+    ("captcha.math",          "math.html",              "image",        {"math", "click", "passive"}),
+    ("captcha.slider",        "slider.html",            "geetest",      {"slider", "click", "passive"}),
+    ("captcha.recaptcha-box", "checkbox-recaptcha.html", "recaptcha-v2", {"click", "passive"}),
+    ("captcha.hcaptcha-box",  "checkbox-hcaptcha.html", "hcaptcha",     {"click", "passive"}),
+    ("captcha.turnstile-div", "turnstile-div.html",     "turnstile",    {"click", "passive"}),
+    ("captcha.pierce-iframe", "pierce-iframe.html",     "recaptcha-v2", {"click", "passive"}),
+    ("captcha.awswaf-wait",   "awswaf.html",            "awswaf",       {"passive", "click"}),
+]
+for name, fname, want, strats in CASES:
+    r = req("POST", "/goto", {"container": "t-alpha", "url": FIX + fname,
+                              "screenshot": False, "timeout_ms": 45000})
+    cap = r.get("captcha") or {}
+    ct = req("GET", "/content?container=t-alpha")
+    succ = "success" in (ct.get("text") or "").lower()
+    strat = (cap.get("strategy") or "?").split(":")[0]
+    check(name, cap.get("solved") and succ and strat in strats and cap.get("detected") == want,
+          f"det={cap.get('detected')} strat={strat} solved={cap.get('solved')} succ={succ}")
 
-print("== MCP over HTTP ==")
+cc = req("GET", "/captcha/current?container=t-alpha")
+check("captcha.current", cc.get("container") == "t-alpha" and "widgets" in cc)
+
+cs = req("POST", "/captcha/solve", {"container": "t-alpha"})
+check("captcha.solve-clean", cs.get("solved") is True, json.dumps(cs)[:120])
+
+pt = req("GET", "/proxy/test?container=t-alpha")
+check("proxy.test", pt.get("proxy", {}).get("mode") == "direct" and "exit" in pt,
+      json.dumps(pt)[:120])
+
+print("== error handling ==")
+try:
+    req("GET", "/fp?container=does-not-exist")
+    check("err.unknown-container", False, "no 404 raised")
+except urllib.error.HTTPError as e:
+    check("err.unknown-container", e.code == 404 and "error" in json.loads(e.read()))
+try:
+    req("POST", "/goto", raw_body=b"{not json")
+    check("err.invalid-json", False, "no 400 raised")
+except urllib.error.HTTPError as e:
+    check("err.invalid-json", e.code == 400)
+a = req("POST", "/act", {"container": "t-alpha", "actions": [{"type": "explode"}]})
+check("err.unknown-action", a.get("ok") is False and
+      "unknown action" in a["results"][0].get("error", ""))
+
+print("== MCP over HTTP (15 tools) ==")
 r = mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
 check("mcp.initialize", r["result"]["serverInfo"]["name"] == "phantom-browser")
 r = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
 names = [t["name"] for t in r["result"]["tools"]]
-check("mcp.14-tools", len(names) == 14, str(len(names)))
+check("mcp.15-tools", len(names) == 15, str(len(names)))
 r = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
          "params": {"name": "phantom_navigate",
                     "args": {"container": "t-alpha", "url": "https://example.com/",
@@ -118,6 +155,10 @@ r = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
 out = json.loads(r["result"]["content"][0]["text"])
 check("mcp.navigate", out.get("ok") is True and "Example Domain" in out.get("title", ""))
 r = mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "phantom_captcha_current", "args": {"container": "t-alpha"}}})
+out = json.loads(r["result"]["content"][0]["text"])
+check("mcp.captcha_current", out.get("container") == "t-alpha")
+r = mcp({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
          "params": {"name": "phantom_captcha_status", "args": {"container": "t-alpha"}}})
 out = json.loads(r["result"]["content"][0]["text"])
 check("mcp.captcha_status", out.get("container") == "t-alpha")

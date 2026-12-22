@@ -1,4 +1,4 @@
-"""phantom-browser server v0.2.0: multi-container stealth browsing + MCP.
+"""phantom-browser server v0.3.0: multi-container stealth browsing + MCP.
 
 REST-style JSON API + Model Context Protocol over HTTP (POST /mcp) and stdio
 (python3 -m phantom.mcp_server). Same engine, same containers.
@@ -48,7 +48,7 @@ def _load_cfg():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "phantom/0.2.0"
+    server_version = "phantom/0.3.0"
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -68,10 +68,14 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if not n:
             return {}
+        raw = self.rfile.read(n).decode(errors="replace")
         try:
-            return json.loads(self.rfile.read(n).decode())
-        except Exception:
-            return {}
+            v = json.loads(raw)
+            if not isinstance(v, dict):
+                raise ValueError("body must be a JSON object")
+            return v
+        except Exception as e:
+            raise ValueError(f"invalid JSON body: {str(e)[:120]}")
 
     def _authed(self):
         key = (CFG.get("api_key") or "").strip()
@@ -117,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             elif path == "/health":
                 self._json({"ok": True, "service": "phantom-browser",
-                            "version": "0.2.0", "engine": ENGINE.engine_name,
+                            "version": "0.3.0", "engine": ENGINE.engine_name,
                             "chrome": ENGINE.version,
                             "containers": ENGINE.container_ids(),
                             "solver": (ENGINE.solver.provider or "none") +
@@ -160,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/captcha/status":
                 cid = self._pick(params)
                 self._json(ENGINE.captcha_status(cid))
+            elif path == "/captcha/current":
+                cid = self._pick(params)
+                self._json(ENGINE.captcha_current(cid))
             else:
                 self._json({"error": "not found"}, 404)
         except KeyError as e:
@@ -171,7 +178,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._authed():
             return self._json({"error": "invalid api key"}, 401)
-        payload = self._body()
+        try:
+            payload = self._body()
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
         try:
             if self.path == "/mcp":
                 resp = MCP.handle_request(ENGINE, payload)

@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><title>Math captcha sim</title></head><body>
+<h2>Prove you are human</h2>
+<img src="captcha.png" width="180" height="60" alt="captcha">
+<h3 id="q">17 + 25 = ?</h3>
+<form onsubmit="return check()">
+  <input id="captchaAnswer" name="captcha" type="text" placeholder="answer">
+  <button type="submit">Check</button>
+</form>
+<div id="status"></div>
+<script>
+function check(){
+  const v=document.getElementById('captchaAnswer').value;
+  if(parseInt(v,10)===42){document.body.innerHTML='<h1>SUCCESS verified welcome</h1>';return false;}
+  document.getElementById('status').textContent='wrong, try again';return false;}
+</script></body></html>

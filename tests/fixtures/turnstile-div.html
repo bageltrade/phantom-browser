@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><title>Turnstile sim</title></head><body>
+<h2>Checking…</h2>
+<div class="cf-turnstile" data-sitekey="sim-key-turnstile-000">
+  <div id="fake-captcha-box" style="width:240px;height:62px;background:#fafafa;border:1px solid #bbb;cursor:pointer;line-height:62px;padding-left:14px">Verify you are human</div>
+</div>
+<script>document.getElementById('fake-captcha-box').addEventListener('click',function(){
+  this.textContent='✓ Success!';this.style.background='#d2f2d2';
+  document.body.insertAdjacentHTML('beforeend','<h1 id="done">SUCCESS verified</h1>');});</script>
+</body></html>

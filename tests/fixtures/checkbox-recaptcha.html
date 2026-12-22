@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><title>reCAPTCHA sim</title></head><body>
+<h2>Verify</h2>
+<div class="g-recaptcha" data-sitekey="sim-key-recaptcha-0000">
+  <div id="fake-captcha-box" style="width:220px;height:60px;background:#f2f2f2;border:1px solid #bbb;cursor:pointer;line-height:60px;padding-left:14px">I'm not a robot</div>
+</div>
+<script>document.getElementById('fake-captcha-box').addEventListener('click',function(){
+  this.textContent='✓ verified';this.style.background='#d2f2d2';
+  document.body.insertAdjacentHTML('beforeend','<h1 id="done">SUCCESS</h1>');});</script>
+</body></html>

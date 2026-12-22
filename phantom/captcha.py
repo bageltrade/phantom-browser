@@ -227,3 +227,117 @@ def widget_screenshot(page):
     clip = {"x": max(0, w["x"] - pad), "y": max(0, w["y"] - pad),
             "width": min(2000, w["w"] + 2 * pad), "height": min(2000, w["h"] + 2 * pad)}
     return base64.b64encode(page.screenshot(clip=clip)).decode()
+
+
+# ------------------------------------------------------------- v0.3 solvers --
+
+MATH_QUESTION_JS = r"""
+() => {
+  // find an arithmetic question anywhere on the page: "17 + 25 = ?"
+  const cands = [];
+  const scan = (root) => {
+    for (const el of root.querySelectorAll("div,span,p,label,td,li,b,strong,h1,h2,h3,h4,h5")) {
+      const t = (el.textContent || "").trim();
+      if (t.length <= 40 && /\d+\s*[+\-x×*÷/]\s*\d+/.test(t)) cands.push(t);
+    }
+  };
+  scan(document);
+  const inp = document.querySelector('input[name*="captcha" i], input[id*="captcha" i], input[name*="answer" i], input[id*="answer" i], input[type="text"]');
+  return {question: cands[0] || null,
+          input: inp ? (inp.id ? "#" + inp.id :
+          'input[name="' + (inp.name || "") + '"]') : null};
+}
+"""
+
+SUCCESS_JS = r"""
+() => {
+  const t = (document.body.innerText || "").slice(0, 6000).toLowerCase();
+  return /success|verified|welcome|correct|passed|authenticated|thank you/.test(t);
+}
+"""
+
+
+def parse_math(q):
+    """'17 + 25 = ?' → 42 · supports + - x × * ÷ / and word negatives."""
+    if not q:
+        return None
+    m = re.search(r"(-?\d+)\s*([+\-x×*÷/])\s*(-?\d+)", q)
+    if not m:
+        return None
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    try:
+        if op == "+":
+            return a + b
+        if op in ("-", "\u2212"):
+            return a - b
+        if op in ("x", "×", "*"):
+            return a * b
+        if op in ("÷", "/") and b:
+            return a // b if a % b == 0 else a / b
+    except Exception:
+        return None
+    return None
+
+
+def math_target(page):
+    """Locate an arithmetic captcha question + its input. None if absent."""
+    try:
+        return page.evaluate(MATH_QUESTION_JS)
+    except Exception:
+        return None
+
+
+WIDGET_CLICK_JS = r"""
+(marker) => {
+  // find the clickable captcha widget element for geometry clicking
+  const sels = ['.cf-turnstile', '[class*="cf-turnstile"]', '.g-recaptcha',
+                '.h-captcha', '[class*="geetest_slider_button"]',
+                '[class*="geetest"] [class*="btn"]', '#fake-captcha-box',
+                '[role="checkbox"]', 'input[type="checkbox"]'];
+  for (const sel of sels) {
+    const el = document.querySelector(sel);
+    if (el) {
+      const b = el.getBoundingClientRect();
+      if (b.width > 8 && b.height > 8)
+        return {x: b.x + Math.min(26, b.width / 2), y: b.y + b.height / 2,
+                selector: sel};
+    }
+  }
+  return null;
+}
+"""
+
+
+def geometry_click_target(page):
+    try:
+        return page.evaluate(WIDGET_CLICK_JS)
+    except Exception:
+        return None
+
+
+SLIDER_JS = r"""
+() => {
+  const btn = document.querySelector('[class*="geetest_slider_button"], [class*="slider"] [class*="button"], [class*="drag"] [class*="handle"], [id*="slider"] [class*="handle"]');
+  if (!btn) return null;
+  const b = btn.getBoundingClientRect();
+  const track = btn.parentElement
+    ? btn.parentElement.getBoundingClientRect() : b;
+  return {x: b.x + b.width / 2, y: b.y + b.height / 2,
+          drag_px: Math.max(60, track.width - b.width - 6)};
+}
+"""
+
+
+def slider_target(page):
+    try:
+        return page.evaluate(SLIDER_JS)
+    except Exception:
+        return None
+
+
+def page_success(page):
+    """True when the page shows a success marker (challenge cleared)."""
+    try:
+        return bool(page.evaluate(SUCCESS_JS))
+    except Exception:
+        return False

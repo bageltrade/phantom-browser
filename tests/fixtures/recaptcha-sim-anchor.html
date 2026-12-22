@@ -1,0 +1,6 @@
+<!DOCTYPE html><html><body style="margin:0">
+<div id="box" style="width:298px;height:68px;background:#eee;cursor:pointer;line-height:68px;padding-left:12px">I'm not a robot (sim iframe)</div>
+<script>document.getElementById('box').addEventListener('click',function(){
+  window.parent.postMessage('SIM-SOLVED','*');
+  this.textContent='✓ verified';});</script>
+</body></html>

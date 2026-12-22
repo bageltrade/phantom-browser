@@ -1,0 +1,19 @@
+<!DOCTYPE html><html><head><title>Slider sim</title></head><body>
+<h2>Drag the slider</h2>
+<div id="track" style="width:300px;height:40px;background:#dde;position:relative;border:1px solid #99a">
+  <div id="knob" class="geetest_slider_button" style="position:absolute;left:0;top:0;width:40px;height:40px;background:#8890a0;cursor:grab">≡</div>
+</div>
+<div id="status">slide to the right end</div>
+<script>
+let dragging=false;
+const knob=document.getElementById('knob');
+knob.addEventListener('mousedown',e=>{dragging=true;e.preventDefault();});
+document.addEventListener('mousemove',e=>{if(!dragging)return;
+  const tr=document.getElementById('track').getBoundingClientRect();
+  const x=Math.max(0,Math.min(e.clientX-tr.left-20,tr.width-40));
+  knob.style.left=x+'px';});
+document.addEventListener('mouseup',e=>{if(!dragging)return;dragging=false;
+  const x=parseFloat(knob.style.left||'0');
+  if(x>=240)document.getElementById('status').textContent='SUCCESS';
+});
+</script></body></html>
