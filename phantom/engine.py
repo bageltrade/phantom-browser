@@ -32,10 +32,14 @@ CF_STATE_JS = r"""
   const body = document.body ? document.body.innerText.slice(0, 800) : "";
   const hay = title + " " + body;
   if (/sorry, you have been blocked|attention required|access denied/i.test(hay)) return "blocked";
-  const interstitial = /just a moment|please wait|verifying you are|checking your browser|enable javascript and cookies/i.test(hay);
-  const widget = !!document.querySelector(
-    '#challenge-form, #challenge-running, #challenge-stage, #cf-please-wait, #cf-spinner-please-wait');
-  if (interstitial || widget) return "challenge";
+  // language-agnostic challenge markers: the Ray-ID block + challenge DOM
+  // nodes appear on every CF interstitial in every locale
+  const cfdom = !!document.querySelector(
+    '.ray-id, [data-ray-id], #challenge-form, #challenge-running,'
+    + ' #challenge-stage, #cf-please-wait, #cf-spinner-please-wait,'
+    + ' #challenge-error-text, #challenge-success-text');
+  const interstitial = /just a moment|please wait|verifying you are|checking your browser|enable javascript and cookies|beveiliging wordt geverifieerd|verificatie geslaagd|wachten tot/i.test(hay);
+  if (interstitial || cfdom) return "challenge";
   if (document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, [class*="cf-turnstile"]'))
     return "pass-with-widget";
   return "pass";
@@ -762,9 +766,29 @@ class Engine:
                         "cycle ran (clicks + verified-reload cycles). Likely IP "
                         "reputation — retry via a residential proxy: "
                         "/container/new {proxy: 'http://user:pass@host:port'}")
-                title = page.title()
-                final_url = page.url
-                text = page.evaluate(TEXT_JS) or ""
+                title, final_url, text = "", "", ""
+                try:
+                    title = page.title()
+                except Exception:
+                    pass
+                try:
+                    final_url = page.url
+                except Exception:
+                    pass
+                try:
+                    text = page.evaluate(TEXT_JS) or ""
+                except Exception:
+                    text = ""
+                if not nav_ok and not text and cf == "none":
+                    # failed navigation + empty page + no CF markers:
+                    # proxy died mid-flight / host unreachable — say so
+                    note = ("navigation failed (proxy dead or host "
+                            "unreachable" +
+                            (" — proxy " + str((c.get("proxy") or {}).get("server"))
+                             if c.get("proxy") else "") + ")")
+                    return {"ok": False, "container": c["id"], "requested": url,
+                            "error": note, "cf": "none", "captcha": None,
+                            "text": "", "text_len": 0, "screenshot_b64": ""}
                 shot_b64 = base64.b64encode(page.screenshot()).decode() \
                     if screenshot else ""
                 return {"ok": nav_ok or state in PASS_STATES, "container": c["id"],

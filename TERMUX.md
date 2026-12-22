@@ -81,15 +81,56 @@ nano config.json
 - `"captcha_solver": {"provider": "2captcha|capsolver", "api_key": "..."}` —
   optional: makes image/text captchas fully automatic too
 
-## 7. Start (auto-starts API + HTTP MCP + console)
+## 7. Start — the ONE-WORD launcher (critical, read this)
+
+**Do NOT** run `proot-distro login ubuntu -- bash -c "... ./start.sh"` as a
+one-shot command: when that command exits, the proot session dies and takes
+the server with it — `READY` prints, then everything evaporates. That is the
+#1 Termux gotcha.
+
+Instead create a Termux-side launcher that keeps the proot session itself in
+the background. In **Termux** (`~` prompt):
 
 ```bash
-./start.sh                 # nohup background start, logs to server.log
-curl -s localhost:8123/health
-curl -s localhost:8123/mcp | head -c 400    # HTTP MCP info + 30-tool list
+mkdir -p $PREFIX/bin
+cat > $PREFIX/bin/phantom <<'EOF'
+#!/data/data/com.termux/files/usr/bin/bash
+if curl -s -m 2 localhost:8123/health >/dev/null 2>&1; then
+  echo "phantom already up: $(curl -s -m 2 localhost:8123/health | head -c 160)"
+  exit 0
+fi
+nohup proot-distro login ubuntu -- bash -c 'cd /root/phantom-browser && exec python3 -m phantom.server' > "$PREFIX/phantom.log" 2>&1 &
+echo "phantom starting in background — waiting for readiness…"
+for i in $(seq 1 90); do
+  if curl -s -m 2 localhost:8123/health >/dev/null 2>&1; then
+    echo "phantom READY → localhost:8123 · MCP: POST /mcp"
+    curl -s -m 2 localhost:8123/health | head -c 160; echo
+    exit 0
+  fi
+  sleep 1
+done
+echo "not ready after 90s — last log lines:"; tail -8 "$PREFIX/phantom.log"
+EOF
+chmod +x $PREFIX/bin/phantom
 ```
 
-Serve forever until `pkill -f phantom.server`.
+Now the lifecycle is one word, from Termux:
+
+```bash
+phantom                    # start (or report already-up) + wait for READY
+curl -s localhost:8123/health
+curl -s localhost:8123/mcp | head -c 400    # HTTP MCP info + 30-tool list
+pkill -f phantom.server    # stop
+```
+
+Inside-Ubuntu maintenance shell: `proot-distro login ubuntu` (`exit` to leave).
+
+**Phone's WiFi IP** (no `ip` command needed — Android blocks netlink to
+Termux; this socket trick works):
+
+```bash
+proot-distro login ubuntu -- python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8',80)); print(s.getsockname()[0])"
+```
 
 ## 8. MCP client config
 
@@ -141,7 +182,7 @@ cat > ~/.termux/boot/phantom.sh <<'EOF'
 #!/data/data/com.termux/files/usr/bin/bash
 termux-wake-lock
 sleep 20
-proot-distro login ubuntu -- bash -c "cd /root/phantom-browser && ./start.sh"
+phantom
 EOF
 chmod +x ~/.termux/boot/phantom.sh
 ```
@@ -167,7 +208,10 @@ Expect `47 passed / 0 failed` (first run creates containers; give it ~2 min).
 | `/container/new` hangs | phone RAM tight — close apps, set `max_containers: 1` |
 | can't reach from laptop | same WiFi? `ip addr show wlan0` for the IP; check `api_key` |
 | boot script didn't run | open Termux:Boot app once after install; check `~/.termux/boot` perms |
-| after `git pull`: battery fails `health.version` | server still runs the old code (see `uptime_s` in `/health`) — restart: `pkill -f phantom.server && ./start.sh`, rerun battery. `start.sh` alone won't help: it's idempotent and reports "already up" |
+| after `git pull`: battery fails `health.version` | server still runs the old code (see `uptime_s` in `/health`) — restart: `pkill -f phantom.server` then `phantom` |
+| `READY` prints but nothing connects afterwards | you ran the one-shot `proot-distro login ... ./start.sh` — the proot session died when the command exited. Use the `phantom` launcher from step 7 (background proot session) |
+| `ip addr` says Permission denied | Android blocks netlink to Termux — use the socket-trick one-liner in step 7 |
+| proxies / VPN | free public proxies die within minutes; for stable exits use a paid residential proxy via `POST /container/new {"proxy": "http://user:pass@host:port"}` — exit IP is verified per container and identity auto-realigns |
 
 Power tip: `termux-wake-lock` (in the boot script) stops Android from killing
 the server when the screen sleeps.
