@@ -38,7 +38,7 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.2", str(h))
+check("health.version", h.get("version") == "0.3.3", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== containers ==")
@@ -123,6 +123,15 @@ for name, fname, want, strats in CASES:
 
 cc = req("GET", "/captcha/current?container=t-alpha")
 check("captcha.current", cc.get("container") == "t-alpha" and "widgets" in cc)
+
+r = req("POST", "/act", {"container": "t-alpha",
+                         "actions": [{"type": "goto", "url": FIX + "math.html"}]})
+ac = [x for x in r["results"] if x["type"] == "auto-captcha"]
+check("captcha.zero-touch-act",
+      len(ac) == 1 and ac[0]["data"]["solved"] is True,
+      json.dumps(ac[0])[:120] if ac else "no auto-captcha entry")
+ct = req("GET", "/content?container=t-alpha")
+check("captcha.zero-touch-cleared", "success" in (ct.get("text") or "").lower())
 
 cs = req("POST", "/captcha/solve", {"container": "t-alpha"})
 check("captcha.solve-clean", cs.get("solved") is True, json.dumps(cs)[:120])

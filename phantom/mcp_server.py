@@ -14,7 +14,7 @@ import sys
 import threading
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "phantom-browser", "version": "0.3.2"}
+SERVER_INFO = {"name": "phantom-browser", "version": "0.3.3"}
 
 TOOLS = [
     {"name": "phantom_container_new", "description":
@@ -96,12 +96,15 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "container": {"type": "string"}}}},
     {"name": "phantom_captcha_solve", "description":
-        "Run the captcha cascade now: passive wait → CDP-pierced human click "
-        "→ commercial solver (2captcha/capsolver, if configured) → for image "
-        "captchas returns widget screenshot b64 for the agent to answer with "
-        "phantom_captcha_submit.",
+        "Run the full-auto captcha cascade now: N rounds of passive → click → "
+        "math/slider → solver-API (incl. image OCR) → agent handoff; auto-submits "
+        "the form after a token lands. Image captchas without a solver return a "
+        "widget screenshot b64 for phantom_captcha_submit.",
      "inputSchema": {"type": "object", "properties": {
-        "container": {"type": "string"}}, "required": []}},
+        "container": {"type": "string"},
+        "rounds": {"type": "integer",
+                   "description": "cascade rounds (default config auto_captcha.rounds=2)"},
+        "auto_submit": {"type": "boolean", "default": True}}, "required": []}},
     {"name": "phantom_captcha_submit", "description":
         "Submit an agent-read captcha answer: text (typed into the captcha "
         "input + form submit) or token (injected into the widget response "
@@ -244,7 +247,8 @@ def call_tool(engine, name, args):
         return engine.captcha_current(args.get("container"))
     if name == "phantom_captcha_solve":
         cid = _pick_container(engine, args)
-        return engine.solve_captcha_now(cid)
+        return engine.solve_captcha_now(
+            cid, rounds=args.get("rounds"), auto_submit=args.get("auto_submit", True))
     if name == "phantom_captcha_submit":
         cid = _pick_container(engine, args)
         return engine.captcha_submit(cid, text=args.get("text"),

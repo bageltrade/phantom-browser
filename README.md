@@ -107,6 +107,31 @@ Connect a client with:
   "cwd": "/path/to/phantom-browser" }
 ```
 
+## Zero-touch auto-captcha (v0.3.3)
+
+The cascade runs **by itself** wherever a challenge can appear — no special
+calls needed:
+
+- **On navigation** — every `/goto` / `phantom_navigate` runs the full
+  multi-round cascade automatically.
+- **On any in-page navigation** — `goto` / `reload` / `click` actions inside
+  `/act` / `phantom_act` detect captchas after the action and auto-attack
+  (an `auto-captcha` entry with the verdict appears in the action results).
+- **Multi-round** — `auto_captcha.rounds` (default 2) full cascade passes per
+  challenge; between rounds the engine re-clicks the widget to refresh the
+  challenge before retrying.
+- **Auto-submit** — once a token lands (solver API / pre-solved widget), the
+  hosting form is submitted automatically and the cleared state re-verified.
+- **Image OCR without you** — with `captcha_solver` configured, image/text
+  captchas are OCR'd through 2captcha (`base64` method) or CapSolver
+  (`ImageToTextTask`) and the answer typed automatically. Without a solver
+  key, arithmetic variants still solve locally; anything semantic returns the
+  challenge-dialog screenshot for your vision agent (`/captcha/current`).
+
+Config: `"auto_captcha": {"enabled": true, "rounds": 2, "on_act": true,
+"auto_submit": true}`. `phantom_captcha_solve` takes `rounds` and
+`auto_submit` overrides.
+
 ## Captcha cascade
 
 `/goto` (and `phantom_captcha_solve`) returns a report:

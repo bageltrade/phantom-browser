@@ -95,6 +95,11 @@ class Engine:
         self.containers = {}          # id -> container dict
         self.engine_name = "playwright"
         self.init_scripts_ok = False
+        auto = (cfg or {}).get("auto_captcha", {}) or {}
+        self.auto_enabled = bool(auto.get("enabled", True))
+        self.auto_rounds = max(1, int(auto.get("rounds", 2)))
+        self.auto_on_act = bool(auto.get("on_act", True))
+        self.auto_submit = bool(auto.get("auto_submit", True))
         self.max_sessions = int(self.cfg.get("max_sessions", 4))
         self.idle_secs = int(self.cfg.get("idle_close_secs", 240))
         self.solver = CAP.SolverClient(self.cfg.get("captcha_solver", {}))
@@ -586,6 +591,78 @@ class Engine:
         report["attempts"] = report["attempts"][-6:]
         return report
 
+    AUTO_SUBMIT_JS = r"""
+() => {
+  for (const f of document.querySelectorAll("form")) {
+    if (f.querySelector('[name*="captcha" i], textarea[name*="response"],'
+        + ' .cf-turnstile, .g-recaptcha, .h-captcha, [class*="turnstile"]')) {
+      if (typeof f.requestSubmit === "function") { f.requestSubmit(); return "submitted"; }
+      f.submit(); return "submitted";
+    }
+  }
+  return "no-form";
+}
+"""
+
+    def _auto_submit_form(self, page):
+        """After a token fills, submit the hosting form (auto mode)."""
+        try:
+            r = page.evaluate(self.AUTO_SUBMIT_JS)
+            page.wait_for_timeout(2500)
+            return r
+        except Exception:
+            return "error"
+
+    def _multi_round_solve(self, c, page, state, budget_s, rounds=None,
+                           auto_submit=None):
+        """Full-auto cascade: rounds of every strategy; between rounds it
+        re-clicks the widget to refresh the challenge. Returns merged report."""
+        rounds = rounds or self.auto_rounds
+        if auto_submit is None:
+            auto_submit = self.auto_submit
+        merged = {"detected": None, "solved": False, "strategy": None,
+                  "note": "", "attempts": [], "rounds": 0, "token": False}
+        for rnd in range(1, rounds + 1):
+            deadline = time.time() + budget_s
+            rep = self._solve_captcha(c, page, state, deadline)
+            merged["rounds"] = rnd
+            merged["detected"] = rep.get("detected")
+            merged["sitekey"] = rep.get("sitekey")
+            merged["attempts"] += ([f"round{rnd}"] +
+                                   [f"r{rnd}:{a}" for a in rep.get("attempts", [])])
+            if rep.get("solved"):
+                merged.update({k: rep.get(k) for k in
+                               ("solved", "strategy", "note", "token")})
+                if rep.get("token") and auto_submit:
+                    merged["auto_submit"] = self._auto_submit_form(page)
+                    merged["solved"] = self._cleared(page, rep.get("detected")) or \
+                        merged.get("solved", False)
+                return merged
+            merged["note"] = rep.get("note", merged["note"])
+            if rep.get("strategy") == "agent":
+                # keep the handoff artifacts from the LAST round
+                merged["strategy"] = "agent"
+                if rep.get("widget_screenshot_b64"):
+                    merged["widget_screenshot_b64"] = rep["widget_screenshot_b64"]
+            if rnd < rounds:
+                # refresh the challenge (re-click anchor / widget) then retry
+                if rep.get("detected") == "image" or rep.get("detected") == "image-grid":
+                    try:
+                        self._cdp_pierce_click(page, ["recaptcha-sim"]) or \
+                            self._try_geometry_click(page)
+                    except Exception:
+                        pass
+                else:
+                    markers = self.IFRCAME_MARKERS.get(rep.get("detected") or "")
+                    if markers:
+                        try:
+                            self._cdp_pierce_click(page, markers)
+                        except Exception:
+                            pass
+                page.wait_for_timeout(2200)
+        merged["attempts"] = merged["attempts"][-12:]
+        return merged
+
     # ---------------- public API ------------------------------------------
     def goto(self, cid, url, timeout_ms=60000, solve=True, screenshot=True):
         with self.lock:
@@ -624,8 +701,13 @@ class Engine:
                 cap_report = None
                 if solve and state not in ("blocked",):
                     try:
-                        cap_report = self._solve_captcha(
-                            c, page, state, time.time() + int(self.cfg.get("cf_timeout", 45)))
+                        cap_report = self._multi_round_solve(
+                            c, page, state,
+                            int(self.cfg.get("cf_timeout", 45))) \
+                            if self.auto_enabled else \
+                            self._solve_captcha(
+                                c, page, state,
+                                time.time() + int(self.cfg.get("cf_timeout", 45)))
                     except Exception as e:
                         cap_report = {"detected": "error", "solved": False,
                                       "note": str(e)[:120]}
@@ -744,6 +826,24 @@ class Engine:
                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})
                         if a.get("stop_on_error"):
                             break
+                        continue
+                    # auto-captcha: page-changing actions may land on a challenge
+                    if self.auto_enabled and self.auto_on_act and t in (
+                            "goto", "reload", "click"):
+                        try:
+                            det = CAP.detect(page) or {}
+                            if det.get("type", "none") != "none":
+                                rep = self._multi_round_solve(
+                                    c, page, self._cf_state(page),
+                                    int(self.cfg.get("cf_timeout", 45)))
+                                lean = {k: v for k, v in rep.items()
+                                        if k != "widget_screenshot_b64"}
+                                results.append({"ok": bool(rep.get("solved")),
+                                                "type": "auto-captcha",
+                                                "data": lean})
+                        except Exception as e:
+                            results.append({"ok": False, "type": "auto-captcha",
+                                            "error": str(e)[:200]})
                 return {"ok": all(r["ok"] for r in results), "container": c["id"],
                         "results": results}
             return self._submit_recover(c, run, timeout=300)
@@ -835,25 +935,27 @@ class Engine:
             det = self.worker.submit(run, timeout=90)
             return {"container": cid, **(det or {}), "last": c.get("last_captcha")}
 
-    def solve_captcha_now(self, cid):
-        """Run the layered captcha cascade on the current page, on demand."""
+    def solve_captcha_now(self, cid, rounds=None, auto_submit=None):
+        """Run the full-auto captcha cascade on the current page, on demand."""
         with self.lock:
             c = self.get(cid)
+            rounds = max(1, int(rounds or self.auto_rounds))
 
             def run(page=None):
                 self._touch(c)
                 page = page or c["page"]
                 state = self._cf_state(page)
-                report = self._solve_captcha(
-                    c, page, state,
-                    time.time() + int(self.cfg.get("cf_timeout", 45)))
-                if report.get("strategy") == "agent" and not report.get("solved"):
+                report = self._multi_round_solve(
+                    c, page, state, int(self.cfg.get("cf_timeout", 45)),
+                    rounds=rounds, auto_submit=auto_submit)
+                if report.get("strategy") == "agent" and not report.get("solved") \
+                        and not report.get("widget_screenshot_b64"):
                     shot = CAP.widget_screenshot(page)
                     if shot:
                         report["widget_screenshot_b64"] = shot
                 c["last_captcha"] = report
                 return {"container": cid, **report}
-            return self._submit_recover(c, run, timeout=300)
+            return self._submit_recover(c, run, timeout=420)
 
     def captcha_submit(self, cid, text=None, token=None, input_selector=None):
         with self.lock:

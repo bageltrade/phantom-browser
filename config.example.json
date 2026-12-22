@@ -31,5 +31,11 @@
     "provider": "",
     "api_key": "",
     "timeout_s": 180
+  },
+  "auto_captcha": {
+    "enabled": true,
+    "rounds": 2,
+    "on_act": true,
+    "auto_submit": true
   }
 }
