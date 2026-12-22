@@ -156,7 +156,7 @@ proot-distro login ubuntu -- bash -c \
   "cd /root/phantom-browser && python3 tests/test_api.py"
 ```
 
-Expect `44 passed / 0 failed` (first run creates containers; give it ~2 min).
+Expect `47 passed / 0 failed` (first run creates containers; give it ~2 min).
 
 ## Troubleshooting
 

@@ -71,7 +71,7 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.4", str(h))
+check("health.version", h.get("version") == "0.3.5", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== prelude: close leftover containers ==")
@@ -175,6 +175,23 @@ check("captcha.zero-touch-act",
       json.dumps(ac[0])[:120] if ac else "no auto-captcha entry")
 ct = req("GET", "/content?container=t-alpha")
 check("captcha.zero-touch-cleared", "success" in (ct.get("text") or "").lower())
+
+print("== cloudflare release (managed-challenge fixtures) ==")
+r = req("POST", "/act", {"container": "t-alpha", "actions": [
+    {"type": "goto", "url": FIX + "cf-verify-stuck.html"}]})
+rel = [x for x in r["results"] if x["type"] == "auto-cloudflare"]
+check("cf.release-reload",
+      len(rel) == 1 and rel[0]["data"]["released"] is True,
+      json.dumps(rel[0])[:160] if rel else "no auto-cloudflare entry")
+ct = req("GET", "/content?container=t-alpha")
+check("cf.release-reload-page", "member" in (ct.get("text") or "").lower(),
+      (ct.get("text") or "")[:90])
+r = req("POST", "/act", {"container": "t-alpha", "actions": [
+    {"type": "goto", "url": FIX + "cf-slow-origin.html"}]})
+rel = [x for x in r["results"] if x["type"] == "auto-cloudflare"]
+check("cf.release-slow",
+      len(rel) == 1 and rel[0]["data"]["released"] is True,
+      json.dumps(rel[0])[:160] if rel else "no auto-cloudflare entry")
 
 cs = req("POST", "/captcha/solve", {"container": "t-alpha"})
 check("captcha.solve-clean", cs.get("solved") is True, json.dumps(cs)[:120])

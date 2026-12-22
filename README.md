@@ -162,6 +162,16 @@ Per-type, verify-every-step (all steps also appear in `attempts`):
 
 - Managed challenges clear automatically (canonical `nowsecure.nl` test passes
   from a *fresh* container in seconds; `cf_clearance` persists in the profile).
+- **"Verification successful. Waiting for…" release loop** (v0.3.5): when the
+  challenge verifies but the origin handoff sticks, the engine auto-reloads
+  (clearance cookie carried through, ≤3 cycles) alongside paced checkbox
+  clicks. This runs inside `/goto` **and** after every `goto`/`reload`/`click`
+  in `/act` (`auto-cloudflare` result entry) — act-driven navigation now
+  clears interstitials by itself.
+- If CF still holds the page after the full cycle, the report says so
+  honestly with the likely cause (datacenter-IP reputation) and the fix
+  (residential proxy via `/container/new {proxy: ...}`). Mobile-carrier IPs
+  (Termux deployments) usually clear without trouble.
 - The interactive checkbox now goes through the captcha cascade above —
   v0.2.0 solves it when IP reputation cooperates. Remaining honest limit: a
   hard-blocked datacenter IP needs a residential proxy (wire one into

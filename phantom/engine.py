@@ -663,6 +663,45 @@ class Engine:
         merged["attempts"] = merged["attempts"][-12:]
         return merged
 
+    def _cf_release(self, c, page, budget_s):
+        """Drive a managed CF interstitial ('Just a moment…') to release:
+        paced pierce-clicks, and — when the challenge already verified but the
+        origin handoff is stuck ('Verification successful. Waiting for…') —
+        reload cycles that carry the cf_clearance cookie through.
+        Returns the final state."""
+        deadline = time.time() + budget_s
+        reloads, clicks, last_click = 0, 0, 0.0
+        state = self._cf_state(page)
+        while time.time() < deadline and state == "challenge":
+            try:
+                body = (page.evaluate(
+                    "() => document.body ? "
+                    "document.body.innerText.slice(0, 400).toLowerCase() : ''") or "")
+            except Exception:
+                body = ""
+            if ("verification successful" in body or "waiting for" in body) \
+                    and reloads < 3:
+                # verified but not forwarded: reload carries clearance through
+                page.wait_for_timeout(3000)
+                try:
+                    page.reload(timeout=30000, wait_until="domcontentloaded")
+                    reloads += 1
+                    page.wait_for_timeout(2500)
+                except Exception:
+                    pass
+                state = self._cf_state(page)
+                continue
+            now = time.time()
+            if clicks < 5 and now - last_click > 9:
+                if self._try_turnstile(page):
+                    last_click = now
+                    clicks += 1
+            page.wait_for_timeout(2500)
+            state = self._cf_state(page)
+            if state in ("pass", "pass-with-widget", "blocked"):
+                break
+        return state
+
     # ---------------- public API ------------------------------------------
     def goto(self, cid, url, timeout_ms=60000, solve=True, screenshot=True):
         with self.lock:
@@ -687,20 +726,9 @@ class Engine:
                 cf = "none" if state == "pass" else \
                      "cleared" if state == "pass-with-widget" else state
                 if state == "challenge":
-                    deadline = time.time() + int(self.cfg.get("cf_timeout", 45))
                     page.wait_for_timeout(5000)
-                    state = self._cf_state(page)
-                    last_click, clicks = 0.0, 0
-                    while time.time() < deadline and state == "challenge":
-                        now = time.time()
-                        if clicks < 5 and now - last_click > 9:
-                            if self._try_turnstile(page):
-                                last_click = now
-                                clicks += 1
-                        page.wait_for_timeout(2500)
-                        state = self._cf_state(page)
-                        if state in PASS_STATES + ("blocked",):
-                            break
+                    state = self._cf_release(
+                        c, page, int(self.cfg.get("cf_timeout", 45)))
                     cf = "cleared" if state in PASS_STATES else state
                 c["last_cf"] = cf
                 # captcha layer (beyond CF)
@@ -718,6 +746,12 @@ class Engine:
                         cap_report = {"detected": "error", "solved": False,
                                       "note": str(e)[:120]}
                     c["last_captcha"] = cap_report
+                if cf == "challenge" and isinstance(cap_report, dict):
+                    cap_report["note"] = cap_report["note"] or (
+                        "cloudflare interstitial did not release: full attack "
+                        "cycle ran (clicks + verified-reload cycles). Likely IP "
+                        "reputation — retry via a residential proxy: "
+                        "/container/new {proxy: 'http://user:pass@host:port'}")
                 title = page.title()
                 final_url = page.url
                 text = page.evaluate(TEXT_JS) or ""
@@ -840,11 +874,26 @@ class Engine:
                         if a.get("stop_on_error"):
                             break
                         continue
-                    # auto-captcha: page-changing actions may land on a challenge
+                    # auto-stealth: page-changing actions may land on a CF
+                    # interstitial or a captcha challenge — clear both alone
                     if self.auto_enabled and self.auto_on_act and t in (
                             "goto", "reload", "click"):
                         try:
-                            det = CAP.detect(page) or {}
+                            st = self._cf_state(page)
+                            det = {}
+                            if st == "challenge":
+                                st2 = self._cf_release(
+                                    c, page, int(self.cfg.get("cf_timeout", 45)))
+                                released = st2 in ("pass", "pass-with-widget")
+                                results.append({"ok": released,
+                                                "type": "auto-cloudflare",
+                                                "data": {"cf_before": st,
+                                                         "cf_after": st2,
+                                                         "released": released}})
+                                if released:
+                                    det = CAP.detect(page) or {}
+                            else:
+                                det = CAP.detect(page) or {}
                             if det.get("type", "none") != "none":
                                 rep = self._multi_round_solve(
                                     c, page, self._cf_state(page),

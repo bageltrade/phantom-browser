@@ -1,0 +1,8 @@
+<!DOCTYPE html><html><head><title>Just a moment…</title></head><body>
+<h2>Verification successful. Waiting for faucetpayz.com to respond</h2>
+<script>
+if (sessionStorage.getItem('cf_recheck') === '1') {
+  document.title = 'FaucetPay — member login';
+  document.body.innerHTML = '<h1>SUCCESS member area login</h1>';
+} else { sessionStorage.setItem('cf_recheck','1'); }
+</script></body></html>
