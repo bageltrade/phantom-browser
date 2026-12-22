@@ -25,6 +25,7 @@ from . import stealth as ST
 from . import identity as ID
 from . import proxy as PX
 from . import captcha as CAP
+from .vlm import VLMSolver
 
 CF_STATE_JS = r"""
 () => {
@@ -98,6 +99,7 @@ class Engine:
         self.max_sessions = int(self.cfg.get("max_sessions", 4))
         self.idle_secs = int(self.cfg.get("idle_close_secs", 240))
         self.solver = CAP.SolverClient(self.cfg.get("captcha_solver", {}))
+        self.vlm = VLMSolver(self.cfg.get("vlm_solver", {}))
         self._bootstrap()
         if self.idle_secs > 0:
             threading.Thread(target=self._reaper, daemon=True,
@@ -383,24 +385,144 @@ class Engine:
         except Exception:
             return False
 
+    def _type_answer(self, page, text, sel=None):
+        """Type an answer into the captcha input (detect/math/fallback locator)."""
+        try:
+            if not sel:
+                sel = (CAP.math_target(page) or {}).get("input")
+            if not sel:
+                sel = (CAP.detect(page) or {}).get("input_selector")
+            if not sel:
+                sel = "input[type='text']"
+            loc = page.locator(sel).first
+            loc.wait_for(timeout=6000)
+            loc.click(timeout=6000)
+            for ch in str(text):
+                page.keyboard.type(ch)
+                page.wait_for_timeout(random.randint(30, 110))
+            page.keyboard.press("Enter")
+            return True
+        except Exception:
+            return False
+
     def _solve_math(self, page):
-        """Arithmetic/text captcha: parse, compute, type, submit. Returns answer."""
+        """Arithmetic captcha: parse, compute, type, submit. Returns answer."""
         try:
             q = CAP.math_target(page)
             ans = CAP.parse_math((q or {}).get("question"))
             if ans is None:
                 return None
-            inp_sel = (q or {}).get("input") or "input[type='text']"
-            loc = page.locator(inp_sel).first
-            loc.wait_for(timeout=6000)
-            loc.click(timeout=6000)
-            for ch in str(ans):
-                page.keyboard.type(ch)
-                page.wait_for_timeout(random.randint(30, 110))
-            page.keyboard.press("Enter")
-            return ans
+            return ans if self._type_answer(page, ans, (q or {}).get("input")) else None
         except Exception:
             return None
+
+    def _vlm_image(self, page):
+        """VLM reads an image/text captcha and types the answer."""
+        shot = CAP.widget_screenshot(page)
+        if not shot:
+            return False
+        ans = self.vlm.read_text(shot)
+        if not ans:
+            return False
+        if not self._type_answer(page, ans):
+            return False
+        page.wait_for_timeout(2200)
+        return True
+
+    def _vlm_grid(self, page):
+        """VLM picks matching tiles in an image-grid captcha, clicks them
+        (absolute page coords land over iframes too), then hits Verify."""
+        det = CAP.detect(page) or {}
+        if not det.get("widgets"):
+            return False
+        w = sorted(det["widgets"], key=lambda x: -(x["w"] * x["h"]))[0]
+        pad = 6
+        clip = {"x": max(0, w["x"] - pad), "y": max(0, w["y"] - pad),
+                "width": min(2000, w["w"] + 2 * pad),
+                "height": min(2000, w["h"] + 2 * pad)}
+        shot = base64.b64encode(page.screenshot(clip=clip)).decode()
+        instruction = page.evaluate(CAP.GRID_INSTRUCTION_JS) or "select the matching tiles"
+        j = self.vlm.grid_cells(shot, instruction)
+        if not j:
+            return False
+        try:
+            rows, cols = int(j.get("rows") or 3), int(j.get("cols") or 3)
+            cells = j.get("cells") or []
+        except Exception:
+            return False
+        if not cells or rows <= 0 or cols <= 0:
+            return False
+        cw, ch = w["w"] / cols, w["h"] / rows
+        clicked = 0
+        for cell in cells:
+            try:
+                r, cc = int(cell[0]), int(cell[1])
+            except Exception:
+                continue
+            if r >= rows or cc >= cols:
+                continue
+            cx, cy = w["x"] + (cc + 0.5) * cw, w["y"] + (r + 0.5) * ch
+            self._human_move(page, cx, cy)
+            page.mouse.down()
+            page.wait_for_timeout(50 + random.randrange(60))
+            page.mouse.up()
+            clicked += 1
+            page.wait_for_timeout(400 + random.randrange(300))
+        if not clicked:
+            return False
+        vb = page.evaluate(
+            "() => { const b = document.querySelector('[data-captcha-verify]');"
+            " if (!b) return null; const r = b.getBoundingClientRect();"
+            " return {x: r.x + r.width/2, y: r.y + r.height/2}; }")
+        if vb:
+            self._human_move(page, vb["x"], vb["y"])
+        else:
+            self._human_move(page, w["x"] + w["w"] * 0.82, w["y"] + w["h"] * 0.9)
+        page.mouse.down()
+        page.wait_for_timeout(50 + random.randrange(40))
+        page.mouse.up()
+        page.wait_for_timeout(2500)
+        return True
+
+    def _vlm_slider(self, page):
+        """Puzzle slider: VLM estimates the gap position, engine drags there."""
+        tgt = CAP.slider_target(page)
+        if not (tgt and tgt.get("puzzle")):
+            return False
+        pad = 8
+        clip = {"x": max(0, tgt["track_x"] - pad),
+                "y": max(0, tgt["y"] - tgt["knob_h"] / 2 - pad),
+                "width": min(2000, tgt["track_w"] + 2 * pad),
+                "height": min(2000, tgt["knob_h"] + 2 * pad)}
+        shot = base64.b64encode(page.screenshot(clip=clip)).decode()
+        frac = self.vlm.slider_gap(shot)
+        if frac is None:
+            return False
+        drag = max(10.0, frac * tgt["track_w"] - tgt["knob_w"] / 2)
+        self._human_move(page, tgt["x"], tgt["y"])
+        page.mouse.down()
+        steps = random.randint(16, 24)
+        for i in range(steps):
+            f = (i + 1) / steps
+            dx = drag * (1 - (1 - f) ** 2) + random.uniform(-1, 1)
+            page.mouse.move(tgt["x"] + dx, tgt["y"] + random.uniform(-1, 1))
+            page.wait_for_timeout(random.randint(10, 24))
+        page.wait_for_timeout(120)
+        page.mouse.move(tgt["x"] + drag + random.uniform(-1.5, 1.5),
+                        tgt["y"] + random.uniform(-1, 1))
+        page.wait_for_timeout(80)
+        page.mouse.up()
+        return True
+
+    def vlm_probe(self):
+        with self.lock:
+            def run():
+                text_ok = self.vlm.probe()
+                vision_ok = self.vlm.vision_probe() if text_ok else False
+                return {"text": text_ok, "vision": vision_ok,
+                        "model": self.vlm.model, "ready": self.vlm.ready,
+                        "error": self.vlm.last_error}
+            return self.worker.submit(run, timeout=240)
 
     CRASH_MARKERS = ("target crashed", "target closed", "session closed",
                      "has been closed", "browser has disconnected",
@@ -539,6 +661,31 @@ class Engine:
                     if self._cleared(page, kind):
                         return ok("slider")
 
+        # ---- 2c. VLM layer (nemotron VL: reads text, picks tiles, gaps) ----
+        if self.vlm.ready:
+            try:
+                if kind == "image":
+                    if self._vlm_image(page):
+                        report["attempts"].append("vlm:read")
+                        if self._cleared(page, kind):
+                            return ok("vlm")
+                elif kind == "image-grid":
+                    if self._vlm_grid(page):
+                        return ok("vlm")
+                    report["attempts"].append("vlm:grid")
+                elif kind == "geetest":
+                    if self._vlm_slider(page):
+                        report["attempts"].append("vlm:slider")
+                        page.wait_for_timeout(2200)
+                        if self._cleared(page, kind):
+                            return ok("vlm-slider")
+            except Exception as e:
+                report["attempts"].append("vlm:error")
+                report["note"] = report["note"] or f"vlm: {str(e)[:110]}"
+                if "503" in str(report["note"]) or "422" in str(report["note"]):
+                    report["note"] = ("vlm: provider content-safety screening "
+                                      "unavailable — fell back to local layers")
+
         # ---- 3. commercial solver (2captcha / capsolver) --------------------
         if self.solver.ready and det.get("sitekey") and \
                 kind in ("turnstile", "hcaptcha", "recaptcha-v2",
@@ -556,11 +703,13 @@ class Engine:
             except Exception as e:
                 report["note"] = f"solver failed: {str(e)[:120]}"
         elif kind == "recaptcha-v3":
-            report["note"] = ("v3 is score-based/invisible: needs solver API for a "
-                              "token, or browse normally — no widget to attack")
+            report["note"] = report["note"] or \
+                ("v3 is score-based/invisible: needs solver API for a token, "
+                 "or browse normally — no widget to attack")
         elif kind == "image" and not self.solver.ready:
-            report["note"] = ("configure captcha_solver for OCR of image text; "
-                              "arithmetic questions are auto-solved above")
+            report["note"] = report["note"] or \
+                ("configure captcha_solver for OCR of image text; arithmetic "
+                 "questions are auto-solved above")
 
         # ---- 4. agent-in-the-loop -------------------------------------------
         shot = CAP.widget_screenshot(page)

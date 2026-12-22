@@ -38,7 +38,7 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.0", str(h))
+check("health.version", h.get("version") == "0.4.0", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== containers ==")
@@ -126,6 +126,33 @@ check("captcha.solve-clean", cs.get("solved") is True, json.dumps(cs)[:120])
 pt = req("GET", "/proxy/test?container=t-alpha")
 check("proxy.test", pt.get("proxy", {}).get("mode") == "direct" and "exit" in pt,
       json.dumps(pt)[:120])
+
+print("== vlm layer (nvidia nemotron VL) ==")
+pr = req("GET", "/vlm/probe", timeout=280)
+check("vlm.probe", pr.get("text") is True, json.dumps(pr)[:120])
+vlm_ok = pr.get("text") is True and pr.get("vision") is True
+VLM_CASES = [
+    ("vlm.text-svg",       "text-svg.html",     "image",      "vlm"),
+    ("vlm.image-grid",     "image-grid.html",   "image-grid", "vlm"),
+    ("vlm.puzzle-slider",  "puzzle-slider.html", "geetest",   "vlm-slider"),
+]
+for name, fname, want, want_strat in VLM_CASES:
+    r = req("POST", "/goto", {"container": "t-alpha", "url": FIX + fname,
+                              "screenshot": False, "timeout_ms": 90000})
+    cap = r.get("captcha") or {}
+    ct = req("GET", "/content?container=t-alpha")
+    succ = "success" in (ct.get("text") or "").lower()
+    strat = str(cap.get("strategy"))
+    if vlm_ok:
+        check(name, cap.get("solved") and succ and strat.startswith(want_strat)
+              and cap.get("detected") == want,
+              f"det={cap.get('detected')} strat={strat} succ={succ}")
+    else:
+        check(name + ".honest-fallback",
+              cap.get("detected") == want
+              and ("vlm" in json.dumps(cap.get("attempts") or [])
+                   or str(cap.get("note", "")).startswith("vlm")),
+              f"det={cap.get('detected')} strat={strat} attempts={cap.get('attempts')}")
 
 print("== error handling ==")
 try:

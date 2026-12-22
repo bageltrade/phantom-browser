@@ -1,0 +1,14 @@
+<!DOCTYPE html><html><head><title>Text captcha sim</title></head><body>
+<h2>Type the code shown</h2>
+<img id="captchaImg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNDAiIGhlaWdodD0iODAiPjxyZWN0IHdpZHRoPSIyNDAiIGhlaWdodD0iODAiIGZpbGw9IiNlY2VjZjAiLz48ZyBzdHJva2U9IiNjOWNlZGUiIHN0cm9rZS13aWR0aD0iMSI+PGxpbmUgeDE9IjAiIHkxPSIwIiB4Mj0iLTIyIiB5Mj0iODAiLz48bGluZSB4MT0iMTIiIHkxPSIwIiB4Mj0iLTEwIiB5Mj0iODAiLz48bGluZSB4MT0iMjQiIHkxPSIwIiB4Mj0iMiIgeTI9IjgwIi8+PGxpbmUgeDE9IjM2IiB5MT0iMCIgeDI9IjE0IiB5Mj0iODAiLz48bGluZSB4MT0iNDgiIHkxPSIwIiB4Mj0iMjYiIHkyPSI4MCIvPjxsaW5lIHgxPSI2MCIgeTE9IjAiIHgyPSIzOCIgeTI9IjgwIi8+PGxpbmUgeDE9IjcyIiB5MT0iMCIgeDI9IjUwIiB5Mj0iODAiLz48bGluZSB4MT0iODQiIHkxPSIwIiB4Mj0iNjIiIHkyPSI4MCIvPjxsaW5lIHgxPSI5NiIgeTE9IjAiIHgyPSI3NCIgeTI9IjgwIi8+PGxpbmUgeDE9IjEwOCIgeTE9IjAiIHgyPSI4NiIgeTI9IjgwIi8+PGxpbmUgeDE9IjEyMCIgeTE9IjAiIHgyPSI5OCIgeTI9IjgwIi8+PGxpbmUgeDE9IjEzMiIgeTE9IjAiIHgyPSIxMTAiIHkyPSI4MCIvPjxsaW5lIHgxPSIxNDQiIHkxPSIwIiB4Mj0iMTIyIiB5Mj0iODAiLz48bGluZSB4MT0iMTU2IiB5MT0iMCIgeDI9IjEzNCIgeTI9IjgwIi8+PGxpbmUgeDE9IjE2OCIgeTE9IjAiIHgyPSIxNDYiIHkyPSI4MCIvPjxsaW5lIHgxPSIxODAiIHkxPSIwIiB4Mj0iMTU4IiB5Mj0iODAiLz48bGluZSB4MT0iMTkyIiB5MT0iMCIgeDI9IjE3MCIgeTI9IjgwIi8+PGxpbmUgeDE9IjIwNCIgeTE9IjAiIHgyPSIxODIiIHkyPSI4MCIvPjxsaW5lIHgxPSIyMTYiIHkxPSIwIiB4Mj0iMTk0IiB5Mj0iODAiLz48bGluZSB4MT0iMjI4IiB5MT0iMCIgeDI9IjIwNiIgeTI9IjgwIi8+PGxpbmUgeDE9IjI0MCIgeTE9IjAiIHgyPSIyMTgiIHkyPSI4MCIvPjxsaW5lIHgxPSIyNTIiIHkxPSIwIiB4Mj0iMjMwIiB5Mj0iODAiLz48L2c+PHRleHQgeD0iMTgiIHk9IjU2IiBmb250LWZhbWlseT0ic2VyaWYiIGZvbnQtc2l6ZT0iNDIiIGZvbnQtd2VpZ2h0PSJib2xkIiBmaWxsPSIjMjgyYTVhIiB0cmFuc2Zvcm09InNrZXdYKC03KSI+WEs3UDI8L3RleHQ+PC9zdmc+" width="240" height="80" alt="captcha">
+<form onsubmit="return check()">
+  <input id="captchaAnswer" name="captcha" type="text" placeholder="code">
+  <button type="submit">Check</button>
+</form>
+<div id="status"></div>
+<script>
+function check(){
+  const v=document.getElementById('captchaAnswer').value.trim();
+  if(v.toUpperCase()==='XK7P2'){document.body.innerHTML='<h1>SUCCESS verified welcome</h1>';return false;}
+  document.getElementById('status').textContent='wrong code';return false;}
+</script></body></html>
