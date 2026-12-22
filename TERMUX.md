@@ -38,12 +38,15 @@ You are now root inside Ubuntu on your phone (prompt changes).
 apt update -y
 apt install -y python3 python3-pip python3-venv git curl wget ca-certificates \
   libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
-  libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
+  libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
   fonts-liberation fonts-noto-color-emoji
+# Ubuntu 24.04+ (noble/resolute/…): libasound2 is virtual — use the t64 name
+apt install -y libasound2t64 || apt install -y libasound2
 ```
 
-(The `lib*` line covers Chrome's shared libraries; `install --with-deps` in
-step 5 also pulls them, listed here for offline/ minimal setups.)
+If any lib name ever drifts again on a newer Ubuntu, don't chase it — step 5's
+`--with-deps` installs Chrome's full dependency set automatically. This list is
+only for minimal/offline setups.
 
 ## 4. Get phantom-browser
 
@@ -55,6 +58,9 @@ pip3 install -r requirements.txt
 ```
 
 ## 5. Chromium for patchright (arm64 build)
+
+`--with-deps` apt-installs Chrome's whole dependency set by itself — if you
+run this, step 3's lib list is optional:
 
 ```bash
 python3 -m patchright install --with-deps chromium
