@@ -1,7 +1,11 @@
-"""Phantom engine: one worker thread owns all Playwright/patchright calls
-(sync API is not thread-safe across threads). Sessions are persistent
-contexts (profiles/<id>) so cookies + cf_clearance survive across calls
-and server restarts."""
+"""Phantom engine v2: multi-container headless Chrome with per-container
+coherent identities, per-container proxies (geo-aligned), persistent
+engine-scoped profiles, layered Cloudflare + captcha handling.
+
+One worker thread owns all Playwright calls (sync API is not thread-safe).
+Containers = isolated Chrome profiles with their own fingerprint, proxy,
+cookie jar and challenge history.
+"""
 import base64
 import json
 import os
@@ -18,6 +22,9 @@ os.makedirs(PROFILES, exist_ok=True)
 os.makedirs(SHOTS, exist_ok=True)
 
 from . import stealth as ST
+from . import identity as ID
+from . import proxy as PX
+from . import captcha as CAP
 
 CF_STATE_JS = r"""
 () => {
@@ -29,7 +36,6 @@ CF_STATE_JS = r"""
   const widget = !!document.querySelector(
     '#challenge-form, #challenge-running, #challenge-stage, #cf-please-wait, #cf-spinner-please-wait');
   if (interstitial || widget) return "challenge";
-  // a solved page keeps the Turnstile iframe embedded — that is NOT a challenge
   if (document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, [class*="cf-turnstile"]'))
     return "pass-with-widget";
   return "pass";
@@ -45,22 +51,14 @@ TEXT_JS = r"""
 """
 
 
-class WorkerError(Exception):
-    pass
-
-
 class Worker(threading.Thread):
     """All Playwright calls execute here, serialized."""
 
     def __init__(self):
         super().__init__(daemon=True, name="phantom-worker")
         self.jobs = queue.Queue()
-        self.ready = threading.Event()
 
     def run(self):
-        self._loop()
-
-    def _loop(self):
         while True:
             fn, args, res_q = self.jobs.get()
             try:
@@ -68,7 +66,7 @@ class Worker(threading.Thread):
             except Exception as e:
                 res_q.put((False, e))
 
-    def submit(self, fn, *args, timeout=180):
+    def submit(self, fn, *args, timeout=240):
         res_q = queue.Queue()
         self.jobs.put((fn, args, res_q))
         ok, val = res_q.get(timeout=timeout)
@@ -82,27 +80,17 @@ class Engine:
         self.cfg = cfg or {}
         self.worker = Worker()
         self.worker.start()
-        self.lock = threading.RLock()          # serializes submit() calls
-        self.sessions = {}
+        self.lock = threading.RLock()
+        self.containers = {}          # id -> container dict
         self.engine_name = "playwright"
+        self.init_scripts_ok = False
         self.max_sessions = int(self.cfg.get("max_sessions", 4))
-        self.idle_secs = int(self.cfg.get("idle_close_secs", 600))
+        self.idle_secs = int(self.cfg.get("idle_close_secs", 240))
+        self.solver = CAP.SolverClient(self.cfg.get("captcha_solver", {}))
         self._bootstrap()
         if self.idle_secs > 0:
             threading.Thread(target=self._reaper, daemon=True,
                              name="phantom-reaper").start()
-
-    def _reaper(self):
-        """Close sessions idle too long — each holds a full Chrome process tree."""
-        while True:
-            time.sleep(60)
-            now = time.time()
-            for sid, s in list(self.sessions.items()):
-                if now - s.get("last_used", s["created"]) > self.idle_secs:
-                    try:
-                        self.close_session(sid)
-                    except Exception:
-                        pass
 
     # ---------------- bootstrap ------------------------------------------
     def _bootstrap(self):
@@ -121,90 +109,165 @@ class Engine:
                 mod, name = sp, "playwright"
             self._pw = mod().start()
             self.engine_name = name
-            # patchright no-ops add_init_script by design; playwright applies it.
             self.init_scripts_ok = (name == "playwright")
-            headless = bool(self.cfg.get("headless", True))
-            args = list(ST.LAUNCH_ARGS)
             self._bt = self._pw.chromium
             self._browser = self._bt.launch(
-                headless=headless, channel="chromium",
-                args=args, ignore_default_args=ST.IGNORE_DEFAULT_ARGS)
+                headless=bool(self.cfg.get("headless", True)), channel="chromium",
+                args=list(ST.LAUNCH_ARGS),
+                ignore_default_args=ST.IGNORE_DEFAULT_ARGS)
             self.version = self._browser.version
             return self.version
-        self.version = self.worker.submit(boot, timeout=120)
+        self.version = self.worker.submit(boot, timeout=180)
 
-    # ---------------- sessions --------------------------------------------
-    def _session(self, sid):
-        if sid in self.sessions:
-            return self.sessions[sid]
-        sid = sid or ("s" + str(int(time.time() * 1000))[-8:])
-        # cap concurrent chrome instances (memory!) — evict the oldest idle one
-        while len(self.sessions) >= self.max_sessions:
-            oldest = min(self.sessions, key=lambda k: self.sessions[k].get("last_used", 0))
+    def _reaper(self):
+        while True:
+            time.sleep(45)
+            now = time.time()
+            for cid, c in list(self.containers.items()):
+                if now - c.get("last_used", c["created"]) > self.idle_secs:
+                    try:
+                        self.close_container(cid)
+                    except Exception:
+                        pass
+
+    # ---------------- containers ------------------------------------------
+    def container_ids(self):
+        return list(self.containers)
+
+    def create_container(self, cid=None, engine=None, proxy_str="",
+                         country="", stealth_over=None, persistent=True,
+                         viewport=None):
+        with self.lock:
+            cid = cid or ("c" + uuid4hex())
+            if cid in self.containers:
+                self.close_container(cid)
+            while len(self.containers) >= self.max_sessions:
+                oldest = min(self.containers,
+                             key=lambda k: self.containers[k].get("last_used", 0))
+                try:
+                    self.close_container(oldest)
+                except Exception:
+                    self.containers.pop(oldest, None)
+            eng = (engine or self.cfg.get("engine") or "patchright").lower()
+            ident = ID.generate(f"{cid}|{proxy_str}|{eng}", self.version,
+                                country=country, overrides=stealth_over or {})
+            pr = PX.parse(proxy_str)
+            container = {
+                "id": cid, "engine": eng, "proxy": pr, "proxy_str": proxy_str,
+                "identity": ident, "persistent": bool(persistent),
+                "created": time.time(), "last_used": time.time(),
+                "last_cf": "none", "last_captcha": None, "geo": None,
+            }
+            self._launch(container, viewport)
+            self.containers[cid] = container
+            # geo coherence: align identity to proxy exit country (relaunch once)
+            if pr and not country:
+                try:
+                    geo = PX.geo_from_browser(self, cid, timeout=30)
+                    container["geo"] = geo
+                    if geo and geo.get("countryCode"):
+                        PX.align_identity(ident, geo)
+                        self._launch(container, viewport)   # relaunch with new tz/locale
+                except Exception:
+                    pass
+            return {"ok": True, "container": cid, "engine": eng,
+                    "chrome": self.version,
+                    "proxy": PX.describe(proxy_str),
+                    "identity": ID.summarize(ident)}
+
+    def _launch(self, container, viewport=None):
+        """(Re)launch the Chrome context for a container; replaces ctx if open."""
+        old = container.get("ctx")
+        if old:
             try:
-                self.close_session(oldest)
+                old.close()
             except Exception:
-                self.sessions.pop(oldest, None)
-        # profile dirs are engine-scoped: playwright & patchright ship different
-        # chrome majors and cannot share a user-data-dir
-        profile = os.path.join(PROFILES, f"{self.engine_name}-{sid}")
+                pass
+        eng = container["engine"]
+        profile = os.path.join(PROFILES, f"{eng}-{container['id']}")
+        ident = container["identity"]
+        if not self.init_scripts_ok:
+            ident = dict(ident)   # playwright-only patches get baked below
+        kw = ID.context_kwargs(ident, self.version, proxy=container["proxy"])
+        if viewport:
+            kw["viewport"] = viewport
 
         def create():
-            kw = ST.context_kwargs(
-                self.cfg.get("stealth", {}), self.version,
-                self.cfg.get("locale", "en-US"),
-                self.cfg.get("timezone_id", "America/New_York"),
-                self.cfg.get("viewport", {"width": 1366, "height": 768}),
-                self.cfg.get("proxy", ""))
-            ctx = self._bt.launch_persistent_context(
-                user_data_dir=profile, headless=bool(self.cfg.get("headless", True)),
-                channel="chromium", args=list(ST.LAUNCH_ARGS),
-                ignore_default_args=ST.IGNORE_DEFAULT_ARGS, **kw)
-            if self.init_scripts_ok:
-                for s in ST.init_scripts(self.cfg.get("stealth", {})):
+            if eng == "playwright":
+                ctx = self._bt.launch_persistent_context(
+                    user_data_dir=profile, headless=bool(self.cfg.get("headless", True)),
+                    channel="chromium", args=list(ST.LAUNCH_ARGS),
+                    ignore_default_args=ST.IGNORE_DEFAULT_ARGS, **kw)
+                cfg_stealth = dict(ident)
+                cfg_stealth["screen"] = ident.get("screen")
+                for s in ST.init_scripts(cfg_stealth):
                     ctx.add_init_script(s)
+            else:
+                ctx = self._bt.launch_persistent_context(
+                    user_data_dir=profile, headless=bool(self.cfg.get("headless", True)),
+                    channel="chromium", args=list(ST.LAUNCH_ARGS),
+                    ignore_default_args=ST.IGNORE_DEFAULT_ARGS, **kw)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            return {"id": sid, "ctx": ctx, "page": page,
-                    "created": time.time(), "last_cf": "none"}
+            container["ctx"] = ctx
+            container["page"] = page
+        self.worker.submit(create, timeout=240)
 
-        s = self.worker.submit(create, timeout=120)
-        s["last_used"] = time.time()
-        self.sessions[sid] = s
-        return s
+    def get(self, cid):
+        c = self.containers.get(cid)
+        if not c:
+            raise KeyError(f"no container {cid!r} (have: {list(self.containers)})")
+        return c
+
+    def _touch(self, c):
+        c["last_used"] = time.time()
+
+    def close_container(self, cid):
+        with self.lock:
+            c = self.containers.pop(cid, None)
+            if not c:
+                return False
+
+            def close():
+                try:
+                    c["ctx"].close()
+                except Exception:
+                    pass
+            self.worker.submit(close, timeout=60)
+            return True
 
     def session_ids(self):
-        return list(self.sessions)
+        return self.container_ids()
 
-    def close_session(self, sid):
-        s = self.sessions.pop(sid, None)
-        if not s:
-            return False
+    def close_session(self, cid):
+        return self.close_container(cid)
 
-        def close():
-            s["ctx"].close()
-        self.worker.submit(close, timeout=60)
-        return True
+    # ---------------- page helpers ----------------------------------------
+    def evaluate_in(self, cid, js, timeout_ms=30000, arg=None):
+        with self.lock:
+            c = self.get(cid)
 
-    # ---------------- low-level helpers -----------------------------------
+            def run():
+                self._touch(c)
+                return c["page"].evaluate(js, arg) if arg is not None \
+                    else c["page"].evaluate(js)
+            return self.worker.submit(run, timeout=max(60, timeout_ms // 1000 + 30))
+
     def _human_move(self, page, x, y, steps=None):
-        steps = steps or (8 + (hash((x, y)) % 5))
-        x0, y0 = 10 + (hash(x * y) % 200), 10 + (hash(y * x) % 150)
+        steps = steps or (9 + random.randrange(6))
+        x0, y0 = random.uniform(30, 200), random.uniform(30, 150)
         for i in range(1, steps + 1):
             t = i / steps
-            jitter = 2.0 if i < steps else 0.0
-            page.mouse.move(
-                x0 + (x - x0) * t + jitter,
-                y0 + (y - y0) * t + jitter)
+            jx = 2.0 if i < steps else 0.0
+            page.mouse.move(x0 + (x - x0) * t + jx,
+                            y0 + (y - y0) * t + jx)
             page.wait_for_timeout(12 + (i * 7) % 23)
-        page.wait_for_timeout(90 + (hash((x, y, 7)) % 120))
+        page.wait_for_timeout(90 + random.randrange(120))
 
     def _cf_state(self, page):
         return page.evaluate(CF_STATE_JS)
 
     def _try_turnstile(self, page):
-        """Click the Turnstile checkbox (left edge of the widget). The widget
-        lives in a CLOSED shadow root on interstitial pages — invisible to DOM
-        queries — so locate it via CDP DOM.getDocument with pierce=True."""
+        """CDP-pierce the closed shadow root, click the checkbox like a human."""
         try:
             cdp = page.context.new_cdp_session(page)
             doc = cdp.send("DOM.getDocument", {"depth": -1, "pierce": True})
@@ -230,42 +293,102 @@ class Engine:
             quads = cdp.send("DOM.getContentQuads", {"nodeId": target["nodeId"]})
             if not quads.get("quads"):
                 return False
-            # pick the first quad that looks like a real on-screen widget
             best = None
             for q in quads["quads"]:
                 xs = [q[i] for i in range(0, len(q), 2)]
                 ys = [q[i + 1] for i in range(0, len(q), 2)]
-                w, h = max(xs) - min(xs), max(ys) - min(ys)
-                if w > 50 and h > 25:
+                if max(xs) - min(xs) > 50 and max(ys) - min(ys) > 25:
                     best = (min(xs), min(ys), max(ys))
                     break
             if not best:
                 return False
             x0, y0, y1 = best
-            cx, cy = x0 + 20, (y0 + y1) / 2      # checkbox zone
+            cx, cy = x0 + 20, (y0 + y1) / 2
             try:
                 cdp.detach()
             except Exception:
                 pass
             self._human_move(page, cx, cy)
-            # human press: down → hold → up (instant clicks read as synthetic)
             page.mouse.down()
-            page.wait_for_timeout(60 + random.randint(30, 90))
+            page.wait_for_timeout(60 + random.randrange(90))
             page.mouse.up()
             return True
         except Exception:
             return False
 
-    # ---------------- public API ------------------------------------------
-    def goto(self, sid, url, timeout_ms=45000, solve=True, screenshot=True):
-        with self.lock:
-            s = self._session(sid)
+    def _solve_captcha(self, c, page, state, deadline):
+        """Layered captcha strategy cascade. Returns a report dict."""
+        report = {"detected": None, "strategy": None, "solved": False,
+                  "note": "", "sitekey": None}
+        det = CAP.detect(page) or {}
+        report["detected"] = det.get("type", "none")
+        report["sitekey"] = det.get("sitekey")
+        if det.get("type", "none") == "none":
+            report["solved"] = True
+            report["strategy"] = "none-needed"
+            return report
+        url = page.url
+        # 1. passive — CF managed challenges often resolve alone
+        if det["type"] == "turnstile" and state == "challenge":
+            waited = 0
+            while time.time() < deadline and waited < 12:
+                page.wait_for_timeout(2000)
+                waited += 2
+                st = self._cf_state(page)
+                if st in ("pass", "pass-with-widget"):
+                    report.update(solved=True, strategy="passive")
+                    return report
+        # 2. click — checkbox widgets (CDP pierce + human press)
+        for attempt in range(4):
+            if time.time() > deadline:
+                break
+            if self._try_turnstile(page):
+                report["strategy"] = "click"
+                page.wait_for_timeout(3500)
+                det2 = CAP.detect(page) or {}
+                st = self._cf_state(page)
+                if det2.get("type", "none") == "none" or st in ("pass", "pass-with-widget"):
+                    report["solved"] = True
+                    return report
+            page.wait_for_timeout(3000)
+        # 3. solver — commercial token solvers
+        if self.solver.ready and det.get("sitekey") and \
+                det["type"] in ("turnstile", "hcaptcha", "recaptcha-v2",
+                                "recaptcha-v3", "geetest"):
+            try:
+                token = self.solver.solve_token(det["type"], det["sitekey"], url,
+                                                c.get("proxy") or None)
+                res = page.evaluate(CAP.INJECT_TOKEN_JS, token)
+                report.update(strategy=f"solver:{self.solver.provider}",
+                              solved=bool(res.get("filled")),
+                              note=f"filled={res.get('filled')} cb={res.get('callbacks')}")
+                if res.get("filled"):
+                    page.wait_for_timeout(2500)
+                    det3 = CAP.detect(page) or {}
+                    report["solved"] = det3.get("type", "none") == "none" or \
+                        self._cf_state(page) in ("pass", "pass-with-widget")
+                return report
+            except Exception as e:
+                report["note"] = f"solver failed: {str(e)[:120]}"
+        # 4. agent-in-the-loop — hand widget image to the calling agent
+        shot = CAP.widget_screenshot(page)
+        if shot:
+            report["strategy"] = "agent"
+            report["note"] = report["note"] or \
+                "widget screenshot available via /captcha/current — agent answers, then /captcha/submit"
+        if not report["solved"]:
+            report["note"] = report["note"] or \
+                ("no solver configured" if not self.solver.ready else "all strategies exhausted")
+        return report
 
-            s["last_used"] = time.time()
-            sid = s["id"]
+    # ---------------- public API ------------------------------------------
+    def goto(self, cid, url, timeout_ms=60000, solve=True, screenshot=True):
+        with self.lock:
+            c = self.get(cid)
 
             def run():
-                page = s["page"]
+                self._touch(c)
+                page = c["page"]
                 nav_ok = True
                 try:
                     page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
@@ -277,7 +400,6 @@ class Engine:
                      "cleared" if state == "pass-with-widget" else state
                 if state == "challenge":
                     deadline = time.time() + int(self.cfg.get("cf_timeout", 45))
-                    # let CF's passive checks run; a too-early click can reset them
                     page.wait_for_timeout(5000)
                     state = self._cf_state(page)
                     last_click, clicks = 0.0, 0
@@ -292,30 +414,38 @@ class Engine:
                         if state in PASS_STATES + ("blocked",):
                             break
                     cf = "cleared" if state in PASS_STATES else state
-                s["last_cf"] = cf
+                c["last_cf"] = cf
+                # captcha layer (beyond CF)
+                cap_report = None
+                if solve and state not in ("blocked",):
+                    try:
+                        cap_report = self._solve_captcha(
+                            c, page, state, time.time() + int(self.cfg.get("cf_timeout", 45)))
+                    except Exception as e:
+                        cap_report = {"detected": "error", "solved": False,
+                                      "note": str(e)[:120]}
+                    c["last_captcha"] = cap_report
                 title = page.title()
                 final_url = page.url
                 text = page.evaluate(TEXT_JS) or ""
-                shot_b64 = ""
-                if screenshot:
-                    shot_b64 = base64.b64encode(page.screenshot()).decode()
-                return {"ok": nav_ok or state == "pass", "session": sid,
+                shot_b64 = base64.b64encode(page.screenshot()).decode() \
+                    if screenshot else ""
+                return {"ok": nav_ok or state in PASS_STATES, "container": c["id"],
                         "url": final_url, "requested": url, "title": title,
-                        "cf": cf, "text_len": len(text),
-                        "text": text[:4000], "screenshot_b64": shot_b64}
-            return self.worker.submit(run, timeout=180)
+                        "cf": cf, "captcha": cap_report,
+                        "text_len": len(text), "text": text[:4000],
+                        "screenshot_b64": shot_b64}
+            return self.worker.submit(run, timeout=300)
 
-    def act(self, sid, actions):
+    def act(self, cid, actions):
         with self.lock:
-            s = self._session(sid)
-
-            s["last_used"] = time.time()
-            sid = s["id"]
+            c = self.get(cid)
 
             def run():
-                page = s["page"]
+                self._touch(c)
+                page = c["page"]
                 results = []
-                for a in (actions or []):
+                for idx, a in enumerate(actions or []):
                     t = a.get("type")
                     try:
                         data = None
@@ -337,7 +467,9 @@ class Engine:
                                 loc.click(timeout=8000)
                             elif "x" in a and "y" in a:
                                 self._human_move(page, float(a["x"]), float(a["y"]))
-                                page.mouse.click(float(a["x"]), float(a["y"]))
+                                page.mouse.down()
+                                page.wait_for_timeout(50 + random.randrange(60))
+                                page.mouse.up()
                         elif t == "type":
                             if a.get("selector"):
                                 loc = page.locator(a["selector"]).first
@@ -369,58 +501,157 @@ class Engine:
                         elif t == "url":
                             data = page.url
                         elif t == "evaluate":
-                            data = page.evaluate(a["js"])
+                            data = page.evaluate(a["js"], a.get("arg")) \
+                                if a.get("arg") is not None else page.evaluate(a["js"])
                         else:
                             raise ValueError(f"unknown action type {t}")
-                        results.append({"ok": True, "type": t, **({"data": data} if data is not None else {})})
+                        results.append({"ok": True, "type": t,
+                                        **({"data": data} if data is not None else {})})
                     except Exception as e:
                         results.append({"ok": False, "type": t,
                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})
                         if a.get("stop_on_error"):
                             break
-                return {"ok": all(r["ok"] for r in results), "session": sid,
+                return {"ok": all(r["ok"] for r in results), "container": c["id"],
                         "results": results}
-            return self.worker.submit(run, timeout=180)
+            return self.worker.submit(run, timeout=300)
 
-    def screenshot(self, sid, full_page=False):
+    def screenshot(self, cid, mode="viewport", selector=None, rect=None):
         with self.lock:
-            s = self._session(sid)
+            c = self.get(cid)
 
-            s["last_used"] = time.time()
             def run():
-                return base64.b64encode(
-                    s["page"].screenshot(full_page=full_page)).decode()
-            return self.worker.submit(run, timeout=60)
+                self._touch(c)
+                page = c["page"]
+                if mode == "full":
+                    return base64.b64encode(page.screenshot(full_page=True)).decode()
+                if mode == "element" and selector:
+                    loc = page.locator(selector).first
+                    loc.wait_for(timeout=8000)
+                    return base64.b64encode(loc.screenshot()).decode()
+                if mode == "region" and rect:
+                    return base64.b64encode(page.screenshot(clip=rect)).decode()
+                return base64.b64encode(page.screenshot()).decode()
+            return self.worker.submit(run, timeout=90)
 
-    def content(self, sid, mode="text"):
+    def screenshot_region(self, cid, clip):
+        return self.screenshot(cid, mode="region", rect=clip)
+
+    def content(self, cid, mode="text"):
         with self.lock:
-            s = self._session(sid)
+            c = self.get(cid)
 
-            s["last_used"] = time.time()
             def run():
+                self._touch(c)
                 if mode == "html":
-                    return s["page"].content()
-                return s["page"].evaluate(TEXT_JS) or ""
-            return self.worker.submit(run, timeout=60)
+                    return c["page"].content()
+                return c["page"].evaluate(TEXT_JS) or ""
+            return self.worker.submit(run, timeout=90)
 
-    def cookies(self, sid):
+    def cookies(self, cid):
         with self.lock:
-            s = self._session(sid)
-
-            s["last_used"] = time.time()
-            def run():
-                return s["ctx"].cookies()
-            return self.worker.submit(run, timeout=60)
-
-    def fingerprint(self, sid=None):
-        with self.lock:
-            s = self._session(sid or "fpcheck")
+            c = self.get(cid)
 
             def run():
-                page = s["page"]
+                self._touch(c)
+                return c["ctx"].cookies()
+            return self.worker.submit(run, timeout=60)
+
+    def proxy_test(self, cid):
+        with self.lock:
+            c = self.get(cid)
+
+            def run():
+                self._touch(c)
+                page = c["page"]
+                cur = page.url
+                try:
+                    page.goto("https://ipwho.is/", timeout=30000,
+                              wait_until="domcontentloaded")
+                    body = page.evaluate("() => document.body.innerText.slice(0, 2000)")
+                    try:
+                        j = json.loads(body)
+                        geo = {"query": j.get("ip"), "country": j.get("country"),
+                               "countryCode": j.get("country_code"),
+                               "timezone": (j.get("timezone") or {}).get("id"),
+                               "isp": (j.get("connection") or {}).get("isp"),
+                               "org": (j.get("connection") or {}).get("org"),
+                               "as": (j.get("connection") or {}).get("asn"),
+                               "city": j.get("city")}
+                        if not geo["query"]:
+                            geo = {"error": body[:120]}
+                    except Exception:
+                        geo = {"error": body[:120]}
+                    c["geo"] = geo
+                    return {"container": c["id"],
+                            "proxy": PX.describe(c["proxy_str"]), "exit": geo}
+                finally:
+                    try:
+                        if cur and cur != "about:blank":
+                            page.goto(cur, timeout=20000, wait_until="domcontentloaded")
+                    except Exception:
+                        pass
+            return self.worker.submit(run, timeout=120)
+
+    def captcha_status(self, cid):
+        with self.lock:
+            c = self.get(cid)
+            c["last_used"] = time.time()
+
+            def run():
+                return CAP.detect(c["page"])
+            det = self.worker.submit(run, timeout=90)
+            return {"container": cid, **(det or {}), "last": c.get("last_captcha")}
+
+    def solve_captcha_now(self, cid):
+        """Run the layered captcha cascade on the current page, on demand."""
+        with self.lock:
+            c = self.get(cid)
+
+            def run():
+                self._touch(c)
+                page = c["page"]
+                state = self._cf_state(page)
+                report = self._solve_captcha(
+                    c, page, state,
+                    time.time() + int(self.cfg.get("cf_timeout", 45)))
+                if report.get("strategy") == "agent" and not report.get("solved"):
+                    shot = CAP.widget_screenshot(page)
+                    if shot:
+                        report["widget_screenshot_b64"] = shot
+                c["last_captcha"] = report
+                return {"container": cid, **report}
+            return self.worker.submit(run, timeout=300)
+
+    def captcha_submit(self, cid, text=None, token=None, input_selector=None):
+        with self.lock:
+            c = self.get(cid)
+
+            def run():
+                self._touch(c)
+                if token:
+                    res = c["page"].evaluate(CAP.INJECT_TOKEN_JS, token)
+                    return {"ok": bool(res.get("filled")), "injected": res}
+                if text:
+                    res = CAP.submit_text(self, cid, text, input_selector)
+                    return {"ok": all(r["ok"] for r in res["results"]),
+                            "results": res["results"]}
+                return {"ok": False, "error": "need text or token"}
+            return self.worker.submit(run, timeout=120)
+
+    def fingerprint(self, cid=None):
+        with self.lock:
+            c = self.get(cid)
+
+            def run():
+                self._touch(c)
+                page = c["page"]
+                cur = page.url
+                if cur == "about:blank" or "localhost" in cur:
+                    pass
                 page.goto("about:blank")
-                page.wait_for_timeout(300)
-                return page.evaluate(r"""
+                page.wait_for_timeout(250)
+                out = page.evaluate(r"""
 () => {
   const out = {};
   out.webdriver = navigator.webdriver;
@@ -435,9 +666,13 @@ class Engine:
   out.screen = [screen.width, screen.height, screen.colorDepth];
   out.outer = [window.outerWidth, window.outerHeight];
   out.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  out.permissionsNotifications = (navigator.permissions && navigator.permissions.query) ? "patched?" : "none";
   let gl = document.createElement("canvas").getContext("webgl");
-  out.gpu = gl ? [gl.getParameter(37445), gl.getParameter(37446)] : null;
+  if (gl) {
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    out.gpu = dbg ? [gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL),
+                     gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)]
+                  : [gl.getParameter(37445), gl.getParameter(37446)];
+  } else out.gpu = null;
   const c2 = document.createElement("canvas"); c2.width = c2.height = 64;
   const cx = c2.getContext("2d");
   cx.fillStyle = "#f60"; cx.fillRect(0, 0, 64, 64);
@@ -449,16 +684,31 @@ class Engine:
   out.canvasStable = h1 === c2.toDataURL();
   out.canvasHash = h1.slice(-32);
   out.cdcLeftovers = Object.keys(window).filter(k => /cdc_|__\$/.test(k)).length;
-  try { out.audio = !!window.OfflineAudioContext; } catch (e) { out.audio = false; }
+  out.audio = !!window.OfflineAudioContext;
   return out;
 }""")
-            return self.worker.submit(run, timeout=60)
+                if cur and cur != "about:blank":
+                    try:
+                        page.goto(cur, timeout=20000, wait_until="domcontentloaded")
+                    except Exception:
+                        pass
+                return out
+            return self.worker.submit(run, timeout=120)
+
+    def container_info(self, cid):
+        c = self.get(cid)
+        return {"container": cid, "engine": c["engine"], "chrome": self.version,
+                "proxy": PX.describe(c["proxy_str"]),
+                "identity": ID.summarize(c["identity"]),
+                "geo": c.get("geo"), "last_cf": c.get("last_cf"),
+                "last_captcha": c.get("last_captcha"),
+                "created": c["created"], "idle_s": int(time.time() - c["last_used"])}
 
     def shutdown(self):
         with self.lock:
-            for sid in list(self.sessions):
+            for cid in list(self.containers):
                 try:
-                    self.close_session(sid)
+                    self.close_container(cid)
                 except Exception:
                     pass
 
@@ -468,3 +718,8 @@ class Engine:
                 self.worker.submit(stop, timeout=30)
             except Exception:
                 pass
+
+
+def uuid4hex():
+    import uuid
+    return uuid.uuid4().hex[:8]

@@ -26,5 +26,10 @@
   },
   "engine": "patchright",
   "max_sessions": 2,
-  "idle_close_secs": 240
+  "idle_close_secs": 240,
+  "captcha_solver": {
+    "provider": "",
+    "api_key": "",
+    "timeout_s": 180
+  }
 }

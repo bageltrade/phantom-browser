@@ -1,94 +1,134 @@
 #!/usr/bin/env python3
-"""Live battery for phantom-browser (server must be running)."""
+"""phantom-browser v0.2.0 API battery: multi-container, screenshot modes,
+captcha endpoints, proxy test, MCP over HTTP. Run: python3 tests/test_api.py"""
+import base64
 import json
-import os
 import sys
 import time
 import urllib.request
 
-BASE = os.environ.get("PHANTOM_BASE", "http://localhost:8123")
-PASS = 0
-FAIL = 0
+BASE = "http://localhost:8123"
+PASS, FAIL = [], []
 
 
-def get(path, t=90):
-    return json.loads(urllib.request.urlopen(BASE + path, timeout=t).read())
+def req(method, path, body=None, timeout=180):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.urlopen(urllib.request.Request(
+        BASE + path, data=data, headers={"Content-Type": "application/json"},
+        method=method), timeout=timeout)
+    return json.loads(r.read())
 
 
-def post(path, body, t=150):
-    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    return json.loads(urllib.request.urlopen(req, timeout=t).read())
+def check(name, cond, detail=""):
+    (PASS if cond else FAIL).append(name)
+    print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not cond else ""))
 
 
-def check(name, cond, extra=""):
-    global PASS, FAIL
-    ok = bool(cond)
-    PASS, FAIL = PASS + ok, FAIL + (not ok)
-    print(f"  {'✓' if ok else '✗'} {name}{(' — ' + str(extra)[:70]) if extra else ''}")
+def mcp(payload, timeout=180):
+    return req("POST", "/mcp", payload, timeout)
 
 
-print("L0 service")
-h = get("/health")
-check("health ok", h.get("ok") and h.get("chrome"), f"{h.get('engine')} {h.get('chrome')}")
+print("== health ==")
+h = req("GET", "/health")
+check("health.ok", h.get("ok") is True)
+check("health.version", h.get("version") == "0.2.0", str(h))
+check("health.chrome", "156" in str(h.get("chrome")))
 
-print("L1 sessions")
-s1 = post("/session/new", {"id": "bat-a"})
-s2 = post("/session/new", {"id": "bat-b"})
-check("sessions created", s1.get("ok") and s2.get("ok"), f"{s1.get('session')},{s2.get('session')}")
-ids = get("/sessions")["sessions"]
-check("both listed", "bat-a" in ids and "bat-b" in ids, ids)
+print("== containers ==")
+c1 = req("POST", "/container/new", {"id": "t-alpha", "country": "US"})
+check("container.new(alpha)", c1.get("ok") is True and c1.get("container") == "t-alpha")
+c2 = req("POST", "/container/new", {"id": "t-beta", "country": "DE"})
+check("container.new(beta)", c2.get("ok") is True)
+ids = [c["container"] for c in req("GET", "/containers")["containers"]]
+check("containers.list", "t-alpha" in ids and "t-beta" in ids, str(ids))
 
-print("L2 navigation + extraction")
-g = post("/goto", {"session": "bat-a", "url": "https://example.com/",
-                   "screenshot": True, "solve": False})
-check("goto ok", g.get("ok") and "Example Domain" in (g.get("title") or ""), g.get("cf"))
-check("screenshot b64", len(g.get("screenshot_b64", "")) > 5000)
-check("text extracted", "documentation" in (g.get("text") or ""), (g.get("text") or "")[:50])
-a = post("/act", {"session": "bat-a", "actions": [
-    {"type": "extract", "selector": "p"},
-    {"type": "url"},
-    {"type": "evaluate", "js": "() => 6 * 7"}]})
-r = a["results"]
-check("extract p", r[0].get("ok") and "documentation" in (r[0].get("data") or ""),
-      (r[0].get("data") or r[0].get("error", ""))[:60])
-check("url action", r[1].get("ok") and "example.com" in (r[1].get("data") or ""), r[1].get("data"))
-check("evaluate 42", r[2].get("ok") and r[2].get("data") == 42, r[2].get("data"))
+fp1 = req("GET", "/fp?container=t-alpha")
+fp2 = req("GET", "/fp?container=t-beta")
+check("fp.webdriver-hidden", fp1.get("webdriver") is False and fp2.get("webdriver") is False)
+check("fp.identities-distinct",
+      (fp1["hardwareConcurrency"], tuple(fp1["screen"])) !=
+      (fp2["hardwareConcurrency"], tuple(fp2["screen"])),
+      f"{fp1['hardwareConcurrency']}x{fp1['screen']} vs {fp2['hardwareConcurrency']}x{fp2['screen']}")
+check("fp.geo-timezones", fp1["timezone"] != fp2["timezone"],
+      f"{fp1['timezone']} / {fp2['timezone']}")
 
-print("L3 session isolation (profiles)")
-for sid, tag in (("bat-a", "A"), ("bat-b", "B")):
-    post("/act", {"session": sid, "actions": [
-        {"type": "goto", "url": "https://example.com/"},
-        {"type": "evaluate",
-         "js": "() => { localStorage.setItem('marker','"+tag+"'); return 1; }"}]})
-ma = post("/act", {"session": "bat-a", "actions": [
-    {"type": "evaluate", "js": "() => localStorage.getItem('marker')"}]})
-mb = post("/act", {"session": "bat-b", "actions": [
-    {"type": "evaluate", "js": "() => localStorage.getItem('marker')"}]})
-da = ma["results"][0].get("data")
-db = mb["results"][0].get("data")
-check("isolated storage", da == "A" and db == "B", f"{da}/{db}")
+print("== navigation ==")
+g1 = req("POST", "/goto", {"container": "t-alpha", "url": "https://example.com/",
+                           "screenshot": False})
+check("goto.alpha", g1.get("ok") and "Example Domain" in g1.get("title", ""))
+g2 = req("POST", "/goto", {"container": "t-beta", "url": "https://example.com/",
+                           "screenshot": False})
+check("goto.beta", g2.get("ok") is True)
 
-print("L4 stealth")
-fp = get("/fp?session=bat-a")
-check("webdriver hidden", fp.get("webdriver") in (False, None, "undefined"), fp.get("webdriver"))
-check("UA not headless", "Headless" not in fp.get("userAgent", ""), fp.get("userAgent", "")[:60])
-ENG = h.get("engine", "")
-if ENG == "playwright":
-    check("chrome runtime", fp.get("hasChromeRuntime") is True)
-else:
-    print("  · chrome runtime: n/a on patchright (init scripts no-op'd by design)")
-check("canvas stable", fp.get("canvasStable") is True)
-check("no cdc leftovers", fp.get("cdcLeftovers") == 0)
-check("plugins present", fp.get("plugins") == 5, fp.get("plugins"))
+req("POST", "/act", {"container": "t-alpha", "actions": [
+    {"type": "evaluate", "js": "() => { localStorage.setItem('who','alpha'); return 1; }"}]})
+req("POST", "/act", {"container": "t-beta", "actions": [
+    {"type": "evaluate", "js": "() => { localStorage.setItem('who','beta'); return 1; }"}]})
+ma = req("POST", "/act", {"container": "t-alpha",
+                          "actions": [{"type": "evaluate", "js": "() => localStorage.getItem('who')"}]})
+mb = req("POST", "/act", {"container": "t-beta",
+                          "actions": [{"type": "evaluate", "js": "() => localStorage.getItem('who')"}]})
+check("isolation.storage", ma["results"][0]["data"] == "alpha" and mb["results"][0]["data"] == "beta",
+      f"{ma['results'][0]['data']}/{mb['results'][0]['data']}")
 
-print("L5 human input")
-gh = post("/act", {"session": "bat-a", "actions": [
-    {"type": "goto", "url": "https://example.com/"},
-    {"type": "wait", "ms": 400}]})
-check("act goto ok", all(x["ok"] for x in gh["results"]))
-check("close session", post("/session/close", {"session": "bat-b"}).get("ok"))
-post("/session/close", {"session": "bat-a"})
+ex = req("POST", "/act", {"container": "t-alpha", "actions": [{"type": "extract_text"}]})
+check("act.extract", len(ex["results"][0].get("data") or "") > 20)
 
-print(f"\nBATTERY: {PASS} passed · {FAIL} failed")
-sys.exit(1 if FAIL else 0)
+print("== screenshot modes ==")
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def png_of(qs):
+    raw = urllib.request.urlopen(f"{BASE}/screenshot?{qs}", timeout=120).read()
+    return raw[:8] == PNG, len(raw)
+
+
+ok, n = png_of("container=t-alpha")
+check("shot.viewport", ok, f"{n}B")
+ok, n = png_of("container=t-alpha&mode=full")
+check("shot.full", ok, f"{n}B")
+ok, n = png_of("container=t-alpha&mode=element&selector=p")
+check("shot.element", ok, f"{n}B")
+ok, n = png_of("container=t-alpha&mode=region&x=0&y=0&width=400&height=200")
+check("shot.region", ok, f"{n}B")
+
+print("== content / cookies ==")
+ct = req("GET", "/content?container=t-alpha")
+check("content.text", "example" in ct.get("text", "").lower())
+ck = req("GET", "/cookies?container=t-alpha")
+check("cookies.list", isinstance(ck.get("cookies"), list))
+
+print("== captcha / proxy ==")
+cs = req("POST", "/captcha/solve", {"container": "t-alpha"})
+check("captcha.solve-none", cs.get("detected") == "none" and cs.get("strategy") == "none-needed",
+      json.dumps(cs)[:120])
+pt = req("GET", "/proxy/test?container=t-alpha")
+check("proxy.test", pt.get("proxy", {}).get("mode") == "direct" and "exit" in pt, json.dumps(pt)[:120])
+
+print("== MCP over HTTP ==")
+r = mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+check("mcp.initialize", r["result"]["serverInfo"]["name"] == "phantom-browser")
+r = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+names = [t["name"] for t in r["result"]["tools"]]
+check("mcp.14-tools", len(names) == 14, str(len(names)))
+r = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "phantom_navigate",
+                    "args": {"container": "t-alpha", "url": "https://example.com/",
+                             "screenshot": False}}})
+out = json.loads(r["result"]["content"][0]["text"])
+check("mcp.navigate", out.get("ok") is True and "Example Domain" in out.get("title", ""))
+r = mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "phantom_captcha_status", "args": {"container": "t-alpha"}}})
+out = json.loads(r["result"]["content"][0]["text"])
+check("mcp.captcha_status", out.get("container") == "t-alpha")
+
+print("== cleanup ==")
+d = req("POST", "/container/close", {"container": "t-beta"})
+check("container.close", d.get("ok") is True)
+ids = [c["container"] for c in req("GET", "/containers")["containers"]]
+check("containers.after-close", "t-beta" not in ids and "t-alpha" in ids, str(ids))
+
+print(f"\n{len(PASS)} passed / {len(FAIL)} failed")
+if FAIL:
+    print("FAILED:", ", ".join(FAIL))
+    sys.exit(1)

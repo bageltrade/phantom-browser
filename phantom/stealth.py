@@ -20,6 +20,8 @@ LAUNCH_ARGS = [
     "--disable-renderer-backgrounding",
     "--renderer-process-limit=4",
     "--force-color-profile=srgb",
+    "--use-gl=angle",
+    "--enable-unsafe-swiftshader",
     "--disable-features=IsolateOrigins",
 ]
 IGNORE_DEFAULT_ARGS = ["--enable-automation", "--headless=old"]
