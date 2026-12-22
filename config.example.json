@@ -1,0 +1,30 @@
+{
+  "host": "0.0.0.0",
+  "port": 8123,
+  "headless": true,
+  "api_key": "",
+  "locale": "en-US",
+  "timezone_id": "America/New_York",
+  "viewport": {
+    "width": 1366,
+    "height": 768
+  },
+  "proxy": "",
+  "cf_timeout": 45,
+  "stealth": {
+    "languages": [
+      "en-US",
+      "en"
+    ],
+    "platform": "Linux x86_64",
+    "cores": 8,
+    "memory": 8,
+    "gpu_vendor": "Mesa",
+    "gpu_renderer": "ANGLE (Intel, Mesa Intel(R) UHD Graphics (CML GT2), OpenGL 4.6 (Core Profile) Mesa 24.0.9)",
+    "canvas_noise": true,
+    "audio_noise": true
+  },
+  "engine": "patchright",
+  "max_sessions": 2,
+  "idle_close_secs": 240
+}
