@@ -4,7 +4,7 @@ JSON-RPC 2.0, two transports:
   stdio:  python3 -m phantom.mcp_server            (newline-delimited JSON)
   http:   POST http://host:8123/mcp                (single-shot JSON-RPC)
 
-Tools (14): container lifecycle, navigation, acting, screenshots (4 modes),
+Tools (30): container lifecycle, navigation, acting, screenshots (4 modes),
 extraction, cookies, fingerprint, proxy exit-IP test, captcha status/solve/
 submit, health. Runs against the same engine as the HTTP API — one shared
 container space.
@@ -14,7 +14,7 @@ import sys
 import threading
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "phantom-browser", "version": "0.3.1"}
+SERVER_INFO = {"name": "phantom-browser", "version": "0.3.2"}
 
 TOOLS = [
     {"name": "phantom_container_new", "description":
@@ -118,7 +118,73 @@ TOOLS = [
         "Close a container (profile persists on disk if it was persistent).",
      "inputSchema": {"type": "object", "properties": {
         "container": {"type": "string"}}, "required": ["container"]}},
+
+    {"name": "phantom_health", "description":
+     "Service health: version, engine, chrome build, solver status, container ids, transports.",
+     "inputSchema": {"type": "object", "properties": {}, "required": []}},
+    {"name": "phantom_container_info", "description":
+     "One container's full detail: engine, proxy, identity summary, geo, cf/captcha state.",
+     "inputSchema": {"type": "object", "properties": {"container": {"type": "string"}}, "required": []}},
+    {"name": "phantom_page_info", "description":
+     "Current URL + title of the container's page (cheap state check).",
+     "inputSchema": {"type": "object", "properties": {"container": {"type": "string"}}, "required": []}},
+    {"name": "phantom_click", "description":
+     "Humanized click: by selector, by visible text, or at x/y coordinates. double=true for double-click, button=right for context menu.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "selector": {"type": "string"},
+        "text": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"},
+        "double": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}},
+      "required": []}},
+    {"name": "phantom_type", "description":
+     "Humanized per-character typing into a selector (or the focused element), optional Enter.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "selector": {"type": "string"},
+        "text": {"type": "string"}, "press_enter": {"type": "boolean"}},
+      "required": ["text"]}},
+    {"name": "phantom_press", "description": "Press a keyboard key (Enter, Tab, Escape, ArrowDown, ...).",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "key": {"type": "string"}}, "required": ["key"]}},
+    {"name": "phantom_scroll", "description": "Mouse-wheel scroll, positive dy scrolls down.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "dy": {"type": "integer", "default": 600}}, "required": []}},
+    {"name": "phantom_hover", "description": "Humanized mouse move + hover on a selector.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "selector": {"type": "string"}}, "required": ["selector"]}},
+    {"name": "phantom_select", "description": "Select an <option> in a dropdown by value/label.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "selector": {"type": "string"},
+        "value": {"type": "string"}}, "required": ["selector", "value"]}},
+    {"name": "phantom_evaluate", "description": "Run arbitrary JavaScript in the page, returns the value.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "js": {"type": "string"}, "arg": {}}, "required": ["js"]}},
+    {"name": "phantom_wait", "description": "Wait ms (max 15000) — for lazy content/animations.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "ms": {"type": "integer"}}, "required": []}},
+    {"name": "phantom_reload", "description": "Reload the current page.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": []}},
+    {"name": "phantom_back", "description": "Browser history: back one page.",
+     "inputSchema": {"type": "object", "properties": {"container": {"type": "string"}}, "required": []}},
+    {"name": "phantom_forward", "description": "Browser history: forward one page.",
+     "inputSchema": {"type": "object", "properties": {"container": {"type": "string"}}, "required": []}},
+    {"name": "phantom_pdf", "description":
+     "Render the page to a PDF file (chromium print-to-pdf, A4), saved under shots/, returns the path.",
+     "inputSchema": {"type": "object", "properties": {
+        "container": {"type": "string"}, "format": {"type": "string", "default": "A4"},
+        "background": {"type": "boolean", "default": True}}, "required": []}},
 ]
+
+
+def _one(engine, cid, action):
+    """Single convenience action -> flat {ok, data?, error?} response."""
+    r = engine.act(cid, [action])
+    res = (r.get("results") or [{}])[0]
+    out = {"container": cid, "ok": res.get("ok", False)}
+    if "data" in res:
+        out["data"] = res["data"]
+    if not res.get("ok"):
+        out["error"] = res.get("error", "action failed")
+    return out
 
 
 def _pick_container(engine, args):
@@ -189,6 +255,78 @@ def call_tool(engine, name, args):
                                for cid in engine.container_ids()]}
     if name == "phantom_container_close":
         return {"ok": engine.close_container(args.get("container", ""))}
+    if name == "phantom_health":
+        return {"ok": True, "version": SERVER_INFO["version"],
+                "engine": engine.engine_name, "chrome": engine.version,
+                "containers": engine.container_ids(),
+                "solver": (engine.solver.provider or "none") +
+                          ("+ready" if engine.solver.ready else ""),
+                "mcp": {"http": "POST /mcp", "stdio": "python3 -m phantom.mcp_server",
+                        "tools": len(TOOLS)}}
+    if name == "phantom_container_info":
+        return engine.container_info(_pick_container(engine, args))
+    if name == "phantom_page_info":
+        cid = _pick_container(engine, args)
+        r = engine.act(cid, [{"type": "url"},
+                             {"type": "evaluate", "js": "() => document.title"}])
+        res = r.get("results") or []
+        return {"container": cid,
+                "url": res[0].get("data") if len(res) > 0 else None,
+                "title": res[1].get("data") if len(res) > 1 else None}
+    if name == "phantom_click":
+        cid = _pick_container(engine, args)
+        a = {k: v for k, v in args.items() if k in
+             ("selector", "text", "x", "y", "double", "button")}
+        a["type"] = "click"
+        return _one(engine, cid, a)
+    if name == "phantom_type":
+        cid = _pick_container(engine, args)
+        a = {"type": "type", "text": str(args["text"])}
+        if args.get("selector"):
+            a["selector"] = args["selector"]
+        if args.get("press_enter"):
+            a["press_enter"] = True
+        return _one(engine, cid, a)
+    if name == "phantom_press":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "press", "key": args["key"]})
+    if name == "phantom_scroll":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "scroll", "dy": int(args.get("dy", 600))})
+    if name == "phantom_hover":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "hover", "selector": args["selector"]})
+    if name == "phantom_select":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "select", "selector": args["selector"],
+                                  "value": args["value"]})
+    if name == "phantom_evaluate":
+        cid = _pick_container(engine, args)
+        a = {"type": "evaluate", "js": args["js"]}
+        if args.get("arg") is not None:
+            a["arg"] = args["arg"]
+        return _one(engine, cid, a)
+    if name == "phantom_wait":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "wait", "ms": int(args.get("ms", 1000))})
+    if name == "phantom_reload":
+        cid = _pick_container(engine, args)
+        a = {"type": "reload"}
+        if args.get("timeout_ms"):
+            a["timeout_ms"] = int(args["timeout_ms"])
+        return _one(engine, cid, a)
+    if name == "phantom_back":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "back"})
+    if name == "phantom_forward":
+        cid = _pick_container(engine, args)
+        return _one(engine, cid, {"type": "forward"})
+    if name == "phantom_pdf":
+        cid = _pick_container(engine, args)
+        a = {"type": "pdf", "background": bool(args.get("background", True))}
+        if args.get("format"):
+            a["format"] = args["format"]
+        return _one(engine, cid, a)
     raise KeyError(f"unknown tool {name}")
 
 

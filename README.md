@@ -80,13 +80,27 @@ proxy, `cf_timeout`, `max_containers`, `idle_close_secs`, `api_key`
 
 ## MCP
 
-JSON-RPC 2.0 over **HTTP** (`POST /mcp` — `initialize`, `tools/list`,
-`tools/call`, notifications honored) or **stdio** (newline-delimited, same
-handler). 15 tools: `phantom_container_new, phantom_navigate, phantom_act,
-phantom_screenshot, phantom_extract, phantom_content, phantom_cookies,
-phantom_fingerprint, phantom_proxy_test, phantom_captcha_status,
-phantom_captcha_current, phantom_captcha_solve, phantom_captcha_submit,
-phantom_container_list, phantom_container_close`. Connect a client with:
+JSON-RPC **30 tools** over both transports — **HTTP** (`POST /mcp`;
+`initialize`, `tools/list`, `tools/call`, notifications honored; `GET /mcp`
+returns the human-readable tool catalog) and **stdio**
+(`python3 -m phantom.mcp_server`, same handler). Both auto-start with the
+service: HTTP rides the main server process, stdio is spawned by your MCP
+client.
+
+**Container lifecycle:** `phantom_container_new, phantom_container_info,
+phantom_container_list, phantom_container_close, phantom_health`
+**Navigation/pages:** `phantom_navigate, phantom_page_info, phantom_reload,
+phantom_back, phantom_forward`
+**Interaction:** `phantom_click (selector/text/x+y, double, right),
+phantom_type (humanized), phantom_press, phantom_scroll, phantom_hover,
+phantom_select, phantom_wait, phantom_evaluate`
+**Capture:** `phantom_screenshot (viewport/full/element/region), phantom_pdf,
+phantom_extract, phantom_content, phantom_cookies, phantom_fingerprint`
+**Captcha:** `phantom_captcha_status, phantom_captcha_current (challenge
+dialog shot), phantom_captcha_solve (full cascade), phantom_captcha_submit`
+**Network:** `phantom_proxy_test, phantom_act (raw action sequences)`
+
+Connect a client with:
 
 ```json
 { "command": "python3", "args": ["-m", "phantom.mcp_server"],
@@ -173,6 +187,14 @@ agent always receives a live challenge. Ground truth from the live run: the
 mechanics are all proven; completing a Google image round needs a fast vision
 client (challenge expires after ~2 idle minutes — a MCP client with vision
 runs the capture→select→verify loop at API speed) or a configured solver API.
+
+## Run on Android (Termux)
+
+Full step-by-step — proot Ubuntu, arm64 Chromium, both MCP transports, and
+auto-start-on-boot via Termux:Boot — in **[TERMUX.md](TERMUX.md)**. TL;DR:
+`proot-distro install ubuntu` → clone → `pip3 install -r requirements.txt` →
+`python3 -m patchright install --with-deps chromium` → `./start.sh`
+(API + HTTP MCP on :8123; stdio via `python3 -m phantom.mcp_server`).
 
 ## Tests
 

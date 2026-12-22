@@ -1,0 +1,162 @@
+# ◉ phantom-browser on Termux (Android) — step by step
+
+phantom-browser runs headless Chrome on your phone/tablet inside a proot
+Ubuntu (Playwright/patchright Chromium builds are standard-glibc Linux
+binaries, so proot is the reliable route on Android's Bionic libc).
+Both MCP transports auto-start with the service:
+
+- **HTTP MCP** — served by the main server itself: `POST http://<phone>:8123/mcp`
+- **stdio MCP** — `python3 -m phantom.mcp_server`, spawned by your MCP client
+  (config below) using the same engine, config, and containers.
+
+## 0. Requirements
+
+- Android 8+ with ~2 GB free RAM (2 containers comfortable) and ~1.5 GB storage
+- [Termux from F-Droid](https://f-droid.org/en/packages/com.termux/) —
+  **not** the Play Store build (outdated/broken)
+
+## 1. Termux base
+
+```bash
+pkg update -y && pkg upgrade -y
+pkg install -y proot-distro curl git
+termux-setup-storage        # only if you want files visible from Android
+```
+
+## 2. Ubuntu inside proot
+
+```bash
+proot-distro install ubuntu
+proot-distro login ubuntu
+```
+
+You are now root inside Ubuntu on your phone (prompt changes).
+
+## 3. System + Python deps (inside Ubuntu)
+
+```bash
+apt update -y
+apt install -y python3 python3-pip python3-venv git curl wget ca-certificates \
+  libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+  libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
+  fonts-liberation fonts-noto-color-emoji
+```
+
+(The `lib*` line covers Chrome's shared libraries; `install --with-deps` in
+step 5 also pulls them, listed here for offline/ minimal setups.)
+
+## 4. Get phantom-browser
+
+```bash
+cd /root
+git clone https://github.com/bageltrade/phantom-browser.git
+cd phantom-browser
+pip3 install -r requirements.txt
+```
+
+## 5. Chromium for patchright (arm64 build)
+
+```bash
+python3 -m patchright install --with-deps chromium
+```
+
+## 6. Configure (optional)
+
+```bash
+cp config.example.json config.json
+nano config.json
+```
+
+- `"port": 8123` — keep; binds `0.0.0.0` so LAN devices can reach it
+- `"api_key": "..."` — set one if other devices share your WiFi
+- `"max_containers": 2` — good default on phones
+
+## 7. Start (auto-starts API + HTTP MCP + console)
+
+```bash
+./start.sh                 # nohup background start, logs to server.log
+curl -s localhost:8123/health
+curl -s localhost:8123/mcp | head -c 400    # HTTP MCP info + 30-tool list
+```
+
+Serve forever until `pkill -f phantom.server`.
+
+## 8. MCP client config
+
+**stdio transport** (client runs on the phone, e.g. Termux CLI agents):
+
+```json
+{
+  "mcpServers": {
+    "phantom": {
+      "command": "proot-distro",
+      "args": ["login", "ubuntu", "--", "bash", "-lc",
+               "cd /root/phantom-browser && python3 -m phantom.mcp_server"]
+    }
+  }
+}
+```
+
+**HTTP transport** (client on your laptop, phone on the same WiFi — find the
+phone IP in Termux with `ip addr show wlan0`):
+
+```json
+{
+  "mcpServers": {
+    "phantom": {
+      "url": "http://192.168.1.42:8123/mcp"
+    }
+  }
+}
+```
+
+(For clients that only speak stdio remotely: `npx mcp-remote http://<phone-ip>:8123/mcp`.)
+
+Quick sanity check of HTTP MCP from any terminal:
+
+```bash
+curl -s -X POST http://localhost:8123/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | head -c 300
+```
+
+## 9. Auto-start on boot (Termux:Boot)
+
+1. Install **Termux:Boot** from F-Droid, open it once.
+2. Create the boot script:
+
+```bash
+mkdir -p ~/.termux/boot
+cat > ~/.termux/boot/phantom.sh <<'EOF'
+#!/data/data/com.termux/files/usr/bin/bash
+termux-wake-lock
+sleep 20
+proot-distro login ubuntu -- bash -c "cd /root/phantom-browser && ./start.sh"
+EOF
+chmod +x ~/.termux/boot/phantom.sh
+```
+
+3. Reboot — the API + HTTP MCP come up automatically; stdio launches on
+   demand whenever your MCP client spawns it.
+
+## 10. Verify everything
+
+```bash
+proot-distro login ubuntu -- bash -c \
+  "cd /root/phantom-browser && python3 tests/test_api.py"
+```
+
+Expect `42 passed / 0 failed` (first run creates containers; give it ~2 min).
+
+## Troubleshooting
+
+| symptom | fix |
+|---|---|
+| `Exec format error` from chromium | you're outside proot — run everything inside `proot-distro login ubuntu` |
+| chromium won't launch, missing .so | `python3 -m patchright install --with-deps chromium` again inside Ubuntu |
+| `/container/new` hangs | phone RAM tight — close apps, set `max_containers: 1` |
+| can't reach from laptop | same WiFi? `ip addr show wlan0` for the IP; check `api_key` |
+| boot script didn't run | open Termux:Boot app once after install; check `~/.termux/boot` perms |
+
+Power tip: `termux-wake-lock` (in the boot script) stops Android from killing
+the server when the screen sleeps.

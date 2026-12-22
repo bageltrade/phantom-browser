@@ -48,7 +48,7 @@ def _load_cfg():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "phantom/0.3.1"
+    server_version = "phantom/0.3.2"
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             elif path == "/health":
                 self._json({"ok": True, "service": "phantom-browser",
-                            "version": "0.3.1", "engine": ENGINE.engine_name,
+                            "version": "0.3.2", "engine": ENGINE.engine_name,
                             "chrome": ENGINE.version,
                             "containers": ENGINE.container_ids(),
                             "solver": (ENGINE.solver.provider or "none") +
@@ -167,6 +167,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/captcha/current":
                 cid = self._pick(params)
                 self._json(ENGINE.captcha_current(cid))
+            elif path == "/mcp":
+                self._json({"transport": "http", "endpoint": "POST /mcp",
+                            "protocol": "JSON-RPC 2.0",
+                            "methods": ["initialize", "tools/list", "tools/call"],
+                            "tools": MCP.TOOLS,
+                            "stdio": "python3 -m phantom.mcp_server"})
             else:
                 self._json({"error": "not found"}, 404)
         except KeyError as e:

@@ -38,7 +38,7 @@ def png_ok(qs):
 print("== health ==")
 h = req("GET", "/health")
 check("health.ok", h.get("ok") is True)
-check("health.version", h.get("version") == "0.3.1", str(h))
+check("health.version", h.get("version") == "0.3.2", str(h))
 check("health.chrome", "156" in str(h.get("chrome")))
 
 print("== containers ==")
@@ -52,10 +52,14 @@ check("containers.list", "t-alpha" in ids and "t-beta" in ids, str(ids))
 fp1 = req("GET", "/fp?container=t-alpha")
 fp2 = req("GET", "/fp?container=t-beta")
 check("fp.webdriver-hidden", fp1.get("webdriver") is False and fp2.get("webdriver") is False)
-check("fp.identities-distinct",
-      (fp1["hardwareConcurrency"], tuple(fp1["screen"])) !=
-      (fp2["hardwareConcurrency"], tuple(fp2["screen"])),
-      f"{fp1['hardwareConcurrency']}x{fp1['screen']} vs {fp2['hardwareConcurrency']}x{fp2['screen']}")
+def _profile(f):
+    return (f["hardwareConcurrency"], tuple(f["screen"]),
+            str(f["gpu"][1] if f["gpu"] else None), f["timezone"],
+            str(f.get("userAgent"))[:60])
+
+
+check("fp.identities-distinct", _profile(fp1) != _profile(fp2),
+      f"{_profile(fp1)} vs {_profile(fp2)}")
 check("fp.geo-timezones", fp1["timezone"] != fp2["timezone"],
       f"{fp1['timezone']} / {fp2['timezone']}")
 
@@ -147,7 +151,7 @@ r = mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
 check("mcp.initialize", r["result"]["serverInfo"]["name"] == "phantom-browser")
 r = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
 names = [t["name"] for t in r["result"]["tools"]]
-check("mcp.15-tools", len(names) == 15, str(len(names)))
+check("mcp.30-tools", len(names) == 30, str(len(names)))
 r = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
          "params": {"name": "phantom_navigate",
                     "args": {"container": "t-alpha", "url": "https://example.com/",
@@ -162,6 +166,18 @@ r = mcp({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
          "params": {"name": "phantom_captcha_status", "args": {"container": "t-alpha"}}})
 out = json.loads(r["result"]["content"][0]["text"])
 check("mcp.captcha_status", out.get("container") == "t-alpha")
+r = mcp({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+         "params": {"name": "phantom_page_info", "args": {"container": "t-alpha"}}})
+out = json.loads(r["result"]["content"][0]["text"])
+check("mcp.page_info", "example" in str(out.get("url", "")), json.dumps(out)[:120])
+r = mcp({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+         "params": {"name": "phantom_health", "args": {}}})
+out = json.loads(r["result"]["content"][0]["text"])
+check("mcp.health", out.get("ok") is True and out["mcp"]["tools"] == 30,
+      json.dumps(out)[:120])
+info = req("GET", "/mcp")
+check("mcp.get-info", info.get("transport") == "http" and len(info.get("tools", [])) == 30,
+      str(len(info.get("tools", []))))
 
 print("== cleanup ==")
 d = req("POST", "/container/close", {"container": "t-beta"})

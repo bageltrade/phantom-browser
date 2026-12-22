@@ -659,6 +659,8 @@ class Engine:
                                       wait_until="domcontentloaded")
                             page.wait_for_timeout(int(a.get("settle_ms", 800)))
                         elif t == "click":
+                            btn = a.get("button", "left")
+                            clicks = 2 if a.get("double") else 1
                             if "selector" in a:
                                 loc = page.locator(a["selector"]).first
                                 loc.wait_for(timeout=8000)
@@ -666,10 +668,10 @@ class Engine:
                                 if box:
                                     self._human_move(page, box["x"] + box["width"] / 2,
                                                      box["y"] + box["height"] / 2)
-                                loc.click(timeout=8000)
+                                loc.click(timeout=8000, button=btn, click_count=clicks)
                             elif "text" in a:
                                 loc = page.get_by_text(a["text"], exact=False).first
-                                loc.click(timeout=8000)
+                                loc.click(timeout=8000, button=btn, click_count=clicks)
                             elif "x" in a and "y" in a:
                                 self._human_move(page, float(a["x"]), float(a["y"]))
                                 page.mouse.down()
@@ -690,6 +692,31 @@ class Engine:
                         elif t == "scroll":
                             page.mouse.wheel(0, int(a.get("dy", 600)))
                             page.wait_for_timeout(250)
+                        elif t == "hover":
+                            loc = page.locator(a["selector"]).first
+                            loc.wait_for(timeout=8000)
+                            box = loc.bounding_box()
+                            if box:
+                                self._human_move(page, box["x"] + box["width"] / 2,
+                                                 box["y"] + box["height"] / 2)
+                            loc.hover(timeout=8000)
+                        elif t == "select":
+                            loc = page.locator(a["selector"]).first
+                            loc.wait_for(timeout=8000)
+                            data = loc.select_option(a.get("value"), timeout=8000)
+                        elif t == "reload":
+                            page.reload(timeout=int(a.get("timeout_ms", 30000)),
+                                        wait_until="domcontentloaded")
+                        elif t == "back":
+                            page.go_back(timeout=int(a.get("timeout_ms", 30000)))
+                        elif t == "forward":
+                            page.go_forward(timeout=int(a.get("timeout_ms", 30000)))
+                        elif t == "pdf":
+                            path = os.path.join(SHOTS, f"pdf-{int(time.time() * 1000)}.pdf")
+                            page.pdf(path=path,
+                                     print_background=bool(a.get("background", True)),
+                                     format=a.get("format", "A4"))
+                            data = path
                         elif t == "move":
                             self._human_move(page, float(a["x"]), float(a["y"]))
                         elif t == "wait":
