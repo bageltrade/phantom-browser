@@ -14,7 +14,7 @@ import sys
 import threading
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "phantom-browser", "version": "0.4.0"}
+SERVER_INFO = {"name": "phantom-browser", "version": "0.3.0"}
 
 TOOLS = [
     {"name": "phantom_container_new", "description":

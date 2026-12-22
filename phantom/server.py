@@ -1,4 +1,4 @@
-"""phantom-browser server v0.4.0: multi-container stealth browsing + MCP.
+"""phantom-browser server v0.3.0: multi-container stealth browsing + MCP.
 
 REST-style JSON API + Model Context Protocol over HTTP (POST /mcp) and stdio
 (python3 -m phantom.mcp_server). Same engine, same containers.
@@ -48,7 +48,7 @@ def _load_cfg():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "phantom/0.4.0"
+    server_version = "phantom/0.3.0"
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -121,13 +121,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             elif path == "/health":
                 self._json({"ok": True, "service": "phantom-browser",
-                            "version": "0.4.0", "engine": ENGINE.engine_name,
+                            "version": "0.3.0", "engine": ENGINE.engine_name,
                             "chrome": ENGINE.version,
                             "containers": ENGINE.container_ids(),
                             "solver": (ENGINE.solver.provider or "none") +
                                       ("+ready" if ENGINE.solver.ready else ""),
-                            "vlm": f"{ENGINE.vlm.model}" +
-                                   ("+ready" if ENGINE.vlm.ready else "+no-key"),
                             "mcp": "http POST /mcp · stdio python3 -m phantom.mcp_server",
                             "uptime_s": int(time.time() - START_TIME)})
             elif path == "/containers":
@@ -169,8 +167,6 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/captcha/current":
                 cid = self._pick(params)
                 self._json(ENGINE.captcha_current(cid))
-            elif path == "/vlm/probe":
-                self._json(ENGINE.vlm_probe())
             else:
                 self._json({"error": "not found"}, 404)
         except KeyError as e:

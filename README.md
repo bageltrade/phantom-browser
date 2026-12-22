@@ -2,34 +2,10 @@
 
 Headless-Chrome-as-a-service built for AI agents: multi-container with distinct
 coherent fingerprint identities, per-container proxy/IP spoofing with geo-aligned
-locale & timezone, layered captcha solving now fronted by a **vision-language
-model** (NVIDIA nemotron VL) plus local strategies (Turnstile / reCAPTCHA v2+v3 /
+locale & timezone, layered captcha solving (Turnstile / reCAPTCHA v2+v3 /
 hCaptcha / GeeTest / AWS WAF / arithmetic & image text), human-mode input,
 persistent profiles, automatic Cloudflare handling, and crash recovery —
 driven through a JSON API **and** an MCP server (stdio + HTTP transports).
-
-**v0.4.0 upgrade — VLM captcha layer** (over v0.3.0's per-type strategies):
-
-- New `phantom/vlm.py`: NVIDIA NIM client (OpenAI-compatible, reasoning-model
-  aware — `reasoning_content` vs final `content`) for
-  `nvidia/nemotron-3.5-super-vl-120b-a12b` at `https://integrate.api.nvidia.com/v1`.
-- Three vision skills, wired into the cascade as the `vlm` strategy layer
-  (after local click/math/slider, before the commercial solver):
-  **read_text** — image/text captchas: model reads the code, engine types it
-  **grid_cells** — image-grid captchas ("select all traffic lights"): model
-  returns strict JSON `{rows, cols, cells:[[r,c]…]}`, engine clicks tile
-  centers in absolute page coordinates (lands over iframes too), then Verify
-  **slider_gap** — puzzle sliders: model estimates `{gap_fraction}`, engine
-  drags with humanized easing to the exact offset
-- Degradation is automatic and honest: if the VLM API is down (e.g. NVIDIA's
-  image content-safety screening outage during development — text calls fine,
-  image calls 503), the cascade notes `vlm: …` in `attempts` and continues
-  with the local layers. `GET /vlm/probe` → `{text, vision}` health of both paths.
-- Config: `config.json → "vlm_solver": {provider, model, base_url, api_key,
-  timeout_s, max_tokens}` (key stays out of git; `config.example.json` ships empty).
-- New fixtures: `tests/fixtures/text-svg.html` (SVG-text captcha no local
-  strategy can read), `image-grid.html` (3×3 traffic-light grid), and
-  `puzzle-slider.html` (gap-alignment slider). Battery: **43 passed / 0 failed**.
 
 **v0.3.0 upgrades** over v0.2.0 (which added containers, proxies, MCP):
 
@@ -133,8 +109,6 @@ Per-type, verify-every-step (all steps also appear in `attempts`):
    **Solves Cloudflare Turnstile** (verified live on nowsecure.nl).
 3. **Interactive solvers** — GeeTest-style **slider drag** with overshoot and
    settle; arithmetic image-captchas auto-solved by parsing the question.
-3b. **VLM layer** — `vlm_solver` configured (nemotron VL): reads image/text
-   captchas, selects image-grid tiles, estimates puzzle-slider gaps.
 4. **Commercial solver** — if `captcha_solver` is configured: Turnstile /
    reCAPTCHA v2+v3 / hCaptcha / GeeTest tokens injected via `INJECT_TOKEN_JS`.
 5. **Agent-in-the-loop** — everything else: `/captcha/current` clips just the
@@ -179,16 +153,14 @@ Chrome trees are memory-hungry; on a 2 GB box keep ≤ 2-3 concurrent.
 ## Tests
 
 ```bash
-python3 tests/test_api.py    # live battery: 43 checks against a running server
+python3 tests/test_api.py    # live battery: 39 checks against a running server
 ```
 
 Covers: multi-container identities (distinct fp/geo), storage isolation, all
 four screenshot modes, **the full captcha cascade against 7 local fixture
 pages** (`tests/fixtures/` — math, slider, both checkbox families, iframe
 pierce target, turnstile div, self-clearing AWS WAF), captcha lifecycle,
-the **VLM layer with live `/vlm/probe`** (strict `vlm`-strategy assertions
-when the provider's vision path is up, honest-fallback assertions when it is
-not), proxy test, error handling (400/404/unknown-action), MCP-over-HTTP with the
+proxy test, error handling (400/404/unknown-action), MCP-over-HTTP with the
 15-tool list, and container close. Stdio transport tested via a spawned
 `python3 -m phantom.mcp_server` subprocess. Crash recovery (`Target crashed`
 → relaunch same identity → retry) is wired into goto/act/captcha paths.

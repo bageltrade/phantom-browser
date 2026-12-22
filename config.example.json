@@ -31,13 +31,5 @@
     "provider": "",
     "api_key": "",
     "timeout_s": 180
-  },
-  "vlm_solver": {
-    "provider": "nvidia",
-    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "base_url": "https://integrate.api.nvidia.com/v1",
-    "api_key": "",
-    "timeout_s": 90,
-    "max_tokens": 1024
   }
 }

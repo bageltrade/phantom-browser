@@ -58,14 +58,6 @@ DETECT_JS = r"""
   }
   // AWS WAF
   if (/awswaf|captcha\.awswaf\.com/i.test(html)) out.type = "awswaf";
-  // image-grid captchas (selectable tile grid)
-  const grid = document.querySelector('.captcha-grid, [data-captcha-grid]');
-  if (out.type === "none" && grid) {
-    out.type = "image-grid";
-    const b = grid.getBoundingClientRect();
-    if (b.width > 40 && b.height > 40) out.widgets.push({type: "image-grid",
-      selector: ".captcha-grid", x: b.x, y: b.y, w: b.width, h: b.height});
-  }
   // plain image / text captcha forms
   const img = document.querySelector('img[src*="captcha"], img[id*="captcha"], img[class*="captcha"]');
   if (out.type === "none" && img) {
@@ -330,22 +322,8 @@ SLIDER_JS = r"""
   const b = btn.getBoundingClientRect();
   const track = btn.parentElement
     ? btn.parentElement.getBoundingClientRect() : b;
-  const puzzle = (track.dataset && track.dataset.puzzle) ||
-    !!document.querySelector('[data-puzzle], [data-puzzle-gap]');
   return {x: b.x + b.width / 2, y: b.y + b.height / 2,
-          drag_px: Math.max(60, track.width - b.width - 6),
-          track_x: track.x, track_w: track.width,
-          knob_w: b.width, knob_h: b.height, puzzle: !!puzzle};
-}
-"""
-
-GRID_INSTRUCTION_JS = r"""
-() => {
-  const el = document.querySelector('[data-captcha-instruction]');
-  if (el) return (el.textContent || "").trim();
-  const h = document.querySelector("h2,h3,label");
-  return h ? (h.textContent || "").trim()
-           : (document.body.innerText || "").slice(0, 140);
+          drag_px: Math.max(60, track.width - b.width - 6)};
 }
 """
 
