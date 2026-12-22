@@ -37,6 +37,22 @@ def req(method, path, body=None, timeout=200, raw_body=None):
 
 print(f"battery: fixtures from {FIX}")
 
+# ---- readiness gate: never race the server (Chromium boot takes seconds) ----
+import time
+_up = None
+for _ in range(90):
+    _h = req("GET", "/health", timeout=5)
+    if _h.get("ok"):
+        _up = _h
+        break
+    time.sleep(1)
+if not _up:
+    print(f"ERROR: phantom server not reachable at {BASE} after 90s")
+    print("  start it with ./start.sh (from the repo root) and retry")
+    sys.exit(1)
+print(f"  server ready: v{_up.get('version')} engine={_up.get('engine')} "
+      f"chrome={_up.get('chrome')} (uptime {_up.get('uptime_s')}s)")
+
 
 def check(name, cond, detail=""):
     (PASS if cond else FAIL).append(name)
