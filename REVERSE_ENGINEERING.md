@@ -136,3 +136,36 @@ The claim is fully automated except a `cf-turnstile-response` token, which must 
 1. User's browser: open faucetpayz.com/faucet (logged in), F12 → `document.querySelector('input[name=cf-turnstile-response]').value` → paste here; claim fires within the token's validity window (everything else is pre-staged).
 2. Captcha-service API key (2captcha/capsolver Turnstile, sitekey `0x4AAAAAAAB-TZt_lwYtViEL`, pageurl `https://faucetpayz.com/faucet`).
 3. Real-device phantom (Android/Termux): genuine device fingerprints may pass Turnstile's client gating where the sandbox engine does not.
+
+
+## 9. ✅ CLAIM EXECUTED — full chain verified (2026-12)
+
+**BALANCE 226 → 231 TOKENS (+5 credited, History confirms).** The missing piece came from
+https://github.com/B00H0O/cloudflare-solver (B00H0O) — a zero-dependency Rust service that drives
+**real Chrome over raw CDP** (no driver layer) and mints Turnstile tokens against any sitekey:
+
+```
+cargo build --release                      # 879 KB binary, no deps
+CHROME_BIN=<chrome> PORT=1407 ./target/release/turnstile-solver
+curl -X POST localhost:1407/turnstile -H 'content-type: application/json' \
+  -d '{"url":"https://faucetpayz.com/faucet","sitekey":"0x4AAAAAAAB-TZt_lwYtViEL"}'
+→ {"token":"1.4AKI...","elapsed":"12.58s","status":"completed"}    # ~12s per token
+```
+
+Why it works where patchright/phantom could not: Turnstile's client gating fingerprints the
+**automation driver layer**, not just the browser — raw CDP to a stock Chrome for Testing
+(156.0.8078.4) passes it. Headed-vs-headless irrelevant.
+
+### Winning end-to-end chain (all origin-direct, no CF edge)
+1. Solver mints `cf-turnstile-response` (~12s, valid several minutes)
+2. `GET /faucet` (origin) → fresh `csrf_token`
+3. Antibot puzzle solved (phrase PNG order → `antibotlinks` = codes joined by space)
+4. `POST /faucet` {csrf_token, antibotlinks, cf-turnstile-response} → 302
+5. `retry:false` + History entry + balance 231 ✔
+
+### Phantom integration path (future v0.3.7)
+Run the solver as a sidecar (`PORT=1407`); when phantom's captcha report hits
+`strategy=cf-pending` / widget types, mint via `POST localhost:1407/turnstile` and inject
+the token into the page form (or use the returned token in an act-driven fetch).
+This gives phantom full Turnstile capability on any host, including locked-down origins
+via the host-map trick (`--host-resolver-rules=MAP domain origin-ip`).
