@@ -17,10 +17,19 @@ def log(m):
 
 log("prober up — probing mint windows; full circuit auto-fires on success")
 while time.time() < time.time() + BUDGET:
+    # keep one stable session; NEVER re-login inside the loop (each login
+    # rotates the session and kills every other machine's bsid)
+    try:
+        _c = OriginClient(); _c.cookies = load()
+        if not _c.balance()['authed']:
+            _c.login('tundefund0@gmail.com', '0912victorW')
+            save(_c)
+            log("session was dead — re-logged once")
+    except Exception as e:
+        log(f"session check: {str(e)[:60]}")
     try:
         tok = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
-                                     resolve_map={'faucetpayz.com': '192.99.154.214'},
-                                     login=('tundefund0@gmail.com', '0912victorW'))
+                                     resolve_map={'faucetpayz.com': '192.99.154.214'})
     except Exception as e:
         tok = None; log(f"mint error: {str(e)[:70]}")
     if not tok:
@@ -35,8 +44,7 @@ while time.time() < time.time() + BUDGET:
         if i > 0:
             try:
                 tok = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
-                                             resolve_map={'faucetpayz.com': '192.99.154.214'},
-                                             login=('tundefund0@gmail.com', '0912victorW'))
+                                             resolve_map={'faucetpayz.com': '192.99.154.214'})
             except Exception:
                 tok = None
             if not tok:
