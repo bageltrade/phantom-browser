@@ -206,6 +206,10 @@ class Handler(BaseHTTPRequestHandler):
                     open(f, "wb").write(base64.b64decode(out["screenshot_b64"]))
                     out["saved"] = f
                 self._json(out)
+            elif self.path == "/cookies":
+                cid = self._pick(payload)
+                self._json({"container": cid,
+                            "ok": ENGINE.set_cookies(cid, payload.get("cookies") or [])})
             elif self.path == "/act":
                 cid = self._pick(payload)
                 self._json(ENGINE.act(cid, payload.get("actions")))

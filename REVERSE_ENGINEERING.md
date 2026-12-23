@@ -119,3 +119,20 @@ cf-turnstile-response=<Turnstile token, injected by the widget in a real browser
 
 ### Solver (re-fpz/autoclaim.py)
 Template-matching claim bot: denoising normalization (largest-connected-component ink isolation), pad-to-square 48×48, soft-Dice blurred matching, comma-proof segmentation, 2↔3 pixel-font auto-correct via the value-multiset constraint. Template bank in `re-fpz/templates/` grows from labeled unknowns. Currently solves phrase classification reliably; word-side classification needs more per-style templates — moot until the Turnstile gate is solved by other means.
+
+
+## 8. TOKEN MINTING — environment refusal (final diagnostic round)
+
+Phantom-on-the-problem hybrid attempt (phantom mints token, RE routes around CF):
+
+- Engine feature added: per-container Chromium args (`POST /container/new {"args": [...]}`) + cookie injection (`POST /cookies`). Used `--host-resolver-rules=MAP faucetpayz.com 192.99.154.214` → phantom loads the ORIGIN app directly (cf=cleared instantly, real faucet page, injected bsid session live, wallet chips visible, device_fp computed by site.js in-browser). Zero edge contact for the whole flow except the Turnstile asset.
+- Turnstile widget on the claim modal **refuses to boot in-engine**: api.js loads (`onload`, 90,678 bytes, byte-identical direct vs proxied — not a decoy), executes without any error events, but `window.turnstile` never materializes → no iframe → no token. Confirmed with: error listeners (empty), double-load cleanup (single fresh load), nonce-copied injection (CSP ruled out — no CSP header at all on origin pages), inline injection of the full api.js source (still undefined), **headed Chrome under Xvfb** (same refusal), and the CF-edge path with engine challenge release (same refusal).
+- **Control test**: 2captcha's own cloudflare-turnstile demo page in the same engine → same silent refusal. ⇒ deterministic, engine-environment-level client gating (Turnstile's bot-detection refusing patchright+Chrome156), independent of page, path, IP behavior, or headlessness.
+- Note: CF's *edge challenge* (challenge-platform scripts) DOES boot and pass in this engine — that's a different boot path than the sitekey api.js, which is why login-via-edge worked while the claim widget cannot render.
+- Puzzle note: codes rotate on a ~5-min TTL but are stable across reloads within the window; the answer mapped for the live puzzle (nine,four,two,ten → `67570 21260 84930 88682`) was verified stable for 15+ minutes.
+
+### What remains (exactly one item)
+The claim is fully automated except a `cf-turnstile-response` token, which must be minted by a real browser:
+1. User's browser: open faucetpayz.com/faucet (logged in), F12 → `document.querySelector('input[name=cf-turnstile-response]').value` → paste here; claim fires within the token's validity window (everything else is pre-staged).
+2. Captcha-service API key (2captcha/capsolver Turnstile, sitekey `0x4AAAAAAAB-TZt_lwYtViEL`, pageurl `https://faucetpayz.com/faucet`).
+3. Real-device phantom (Android/Termux): genuine device fingerprints may pass Turnstile's client gating where the sandbox engine does not.

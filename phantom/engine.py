@@ -156,7 +156,7 @@ class Engine:
 
     def create_container(self, cid=None, engine=None, proxy_str="",
                          country="", stealth_over=None, persistent=True,
-                         viewport=None):
+                         viewport=None, extra_args=None):
         with self.lock:
             cid = cid or ("c" + uuid4hex())
             if cid in self.containers:
@@ -178,6 +178,7 @@ class Engine:
                 "viewport": viewport, "created": time.time(),
                 "last_used": time.time(),
                 "last_cf": "none", "last_captcha": None, "geo": None,
+                "extra_args": [str(a) for a in (extra_args or [])],
             }
             self._launch(container, viewport)
             self.containers[cid] = container
@@ -217,7 +218,7 @@ class Engine:
             if eng == "playwright":
                 ctx = self._bt.launch_persistent_context(
                     user_data_dir=profile, headless=bool(self.cfg.get("headless", True)),
-                    channel="chromium", args=list(ST.LAUNCH_ARGS),
+                    channel="chromium", args=list(ST.LAUNCH_ARGS) + list(container.get("extra_args") or []),
                     ignore_default_args=ST.IGNORE_DEFAULT_ARGS, **kw)
                 cfg_stealth = dict(ident)
                 cfg_stealth["screen"] = ident.get("screen")
@@ -226,7 +227,7 @@ class Engine:
             else:
                 ctx = self._bt.launch_persistent_context(
                     user_data_dir=profile, headless=bool(self.cfg.get("headless", True)),
-                    channel="chromium", args=list(ST.LAUNCH_ARGS),
+                    channel="chromium", args=list(ST.LAUNCH_ARGS) + list(container.get("extra_args") or []),
                     ignore_default_args=ST.IGNORE_DEFAULT_ARGS, **kw)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             container["ctx"] = ctx
@@ -987,6 +988,35 @@ class Engine:
             def run():
                 self._touch(c)
                 return c["ctx"].cookies()
+            return self.worker.submit(run, timeout=60)
+
+    def set_cookies(self, cid, cookies):
+        """Inject cookies (playwright add_cookies shape; domain+path or url)."""
+        with self.lock:
+            c = self.get(cid)
+
+            def run():
+                self._touch(c)
+                norm = []
+                for ck in cookies or []:
+                    if not ck.get("name") or "value" not in ck:
+                        continue
+                    item = {"name": ck["name"], "value": ck["value"]}
+                    if ck.get("url"):
+                        item["url"] = ck["url"]
+                    else:
+                        item["domain"] = ck.get("domain", "").lstrip(".")
+                        item["path"] = ck.get("path", "/")
+                    if ck.get("secure") is not None:
+                        item["secure"] = bool(ck["secure"])
+                    if ck.get("httpOnly") is not None:
+                        item["httpOnly"] = bool(ck["httpOnly"])
+                    if ck.get("expires"):
+                        item["expires"] = ck["expires"]
+                    norm.append(item)
+                if norm:
+                    c["ctx"].add_cookies(norm)
+                return {"ok": True, "injected": len(norm)}
             return self.worker.submit(run, timeout=60)
 
     def proxy_test(self, cid):
