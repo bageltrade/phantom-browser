@@ -165,6 +165,7 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None):
         "--no-first-run", "--no-default-browser-check", "--disable-gpu",
         "--disable-dev-shm-usage", "--window-size=1366,768",
         "--disable-blink-features=AutomationControlled",
+        "--remote-allow-origins=*",   # Chrome >=111 rejects CDP ws origins by default
     ]
     env = dict(os.environ)
     if env.get("HEADLESS", "0") != "1":
