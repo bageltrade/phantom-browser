@@ -121,3 +121,105 @@ def mint_turnstile(url, sitekey, timeout=120, proxy=None):
     if r.get("status") == "completed" and r.get("token"):
         return r["token"], r.get("elapsed")
     raise RuntimeError(f"solver did not complete: {r}")
+
+
+# ---------------------------------------------------------------- passive mint
+# CF (post-Dec-22) signature-detects the vendored solver's stub pattern
+# (explicit turnstile.render + token-promise polling) — blocked globally,
+# all sitekeys, all datacenter IPs (proven on pristine Azure). Passive mode
+# instead loads the target page and lets the PAGE'S OWN JS render the
+# non-interactive widget, then reads the token from the hidden input via CDP.
+
+def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None):
+    import websocket, json as _json, base64 as _b64, time as _time
+    port = port or _free_port()
+    chrome = _chrome_bin()
+    udd = f"/tmp/tsolver-passive-{os.getpid()}-{port}"
+    args = [
+        f"--remote-debugging-port={port}", f"--user-data-dir={udd}",
+        "--no-first-run", "--no-default-browser-check", "--disable-gpu",
+        "--disable-dev-shm-usage", "--window-size=1366,768",
+        "--disable-blink-features=AutomationControlled",
+    ]
+    env = dict(os.environ)
+    if env.get("HEADLESS", "0") != "1":
+        pass  # headed (default): inherits DISPLAY
+    else:
+        args.append("--headless=new")
+    proc = subprocess.Popen([chrome] + args, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    ws = None
+    try:
+        t0 = _time.time()
+        while _time.time() - t0 < 20:
+            try:
+                ver = _json.loads(urllib.request.urlopen(
+                    f"http://{host}:{port}/json/version", timeout=2).read())
+                break
+            except Exception:
+                _time.sleep(0.5)
+        else:
+            raise RuntimeError("chrome CDP never came up")
+        req = urllib.request.Request(
+            f"http://{host}:{port}/json/new?{urllib.parse.quote(url)}",
+            method="PUT")   # Chrome >=111 requires PUT for /json/new
+        new = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+        wid = new["id"]
+        _time.sleep(3)
+        # attach to the page target
+        tabs = _json.loads(urllib.request.urlopen(
+            f"http://{host}:{port}/json/list", timeout=10).read())
+        page = next(t for t in tabs if t["id"] == wid and t["type"] == "page")
+        ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10,
+                                         origin=f"http://{host}:{port}")
+        mid = [0]
+
+        def cdp(method, params=None):
+            mid[0] += 1
+            ws.send(_json.dumps({"id": mid[0], "method": method, "params": params or {}}))
+            while True:
+                m = _json.loads(ws.recv())
+                if m.get("id") == mid[0]:
+                    return m
+
+        cdp("Runtime.enable")
+        expr = ("(function(){var i=document.querySelector('input[name=cf-turnstile-response]');"
+                "return i ? (i.value ? i.value : 'EMPTY') : 'NOINPUT';})()")
+        t0 = _time.time()
+        result = None
+        while _time.time() - t0 < timeout:
+            r = cdp("Runtime.evaluate", {"expression": expr, "returnByValue": True})
+            v = r.get("result", {}).get("result", {}).get("value", "")
+            if v and v not in ("EMPTY", "NOINPUT"):
+                result = v
+                break
+            _time.sleep(2)
+        return result
+    finally:
+        try:
+            if ws:
+                ws.close()
+        except Exception:
+            pass
+        _kill_tree_pid(proc.pid)
+        subprocess.run(["rm", "-rf", udd], capture_output=True)
+
+
+def _kill_tree_pid(pid):
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except Exception:
+        pass
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                cmd = open(f"/proc/{d}/cmdline", "rb").read().decode(errors="replace")
+                if f"--remote-debugging-port" in cmd or udd_marker(pid) in cmd:
+                    os.kill(int(d), signal.SIGKILL)
+            except Exception:
+                pass
+
+
+def udd_marker(pid):
+    return f"tsolver-passive-{pid}"
