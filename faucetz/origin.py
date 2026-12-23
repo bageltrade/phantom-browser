@@ -33,7 +33,20 @@ class OriginClient:
     def request(self, method, path, data=None, timeout=25, referer="/", extra_headers=None):
         payload = urlencode(data).encode() if data else None
         ctx = ssl.create_default_context()
-        if self.proxy:
+        if self.proxy and self.proxy.startswith("socks5"):
+            # tailscale userspace exit node (or any socks5): handshake, then
+            # CONNECT by hostname (remote-resolved at the exit = their DNS)
+            phost, pport = self.proxy.split("://", 1)[-1].rsplit(":", 1)
+            raw = socket.create_connection((phost, int(pport)), timeout=timeout)
+            raw.sendall(b"\x05\x01\x00")
+            if raw.recv(2)[1] != 0:
+                raise RuntimeError("socks5 auth refused")
+            host = self.host.encode()
+            raw.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + int(443).to_bytes(2, "big"))
+            resp = raw.recv(10)
+            if len(resp) < 2 or resp[1] != 0:
+                raise RuntimeError(f"socks5 CONNECT failed: {resp!r}")
+        elif self.proxy:
             phost, pport = self.proxy.split("://", 1)[-1].split(":")
             raw = socket.create_connection((phost, int(pport)), timeout=timeout)
             raw.sendall(f"CONNECT {self.ip}:443 HTTP/1.1\r\nHost: {self.ip}:443\r\n\r\n".encode())

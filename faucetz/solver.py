@@ -156,7 +156,7 @@ def _free_port():
 
 
 def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookies=None,
-                           resolve_map=None, login=None):
+                           resolve_map=None, login=None, proxy=None):
     """cookies: iterable of dicts {name,value,domain,path} — injected before nav"""
     import websocket, json as _json, base64 as _b64, time as _time
     port = port or _free_port()
@@ -176,6 +176,8 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookie
     # the origin binds sessions to the login UA — make chrome match the raw client
     from faucetz.origin import UA as _UA
     args.append(f"--user-agent={_UA}")
+    if proxy:
+        args.append(f"--proxy-server={proxy}")   # e.g. socks5://127.0.0.1:1055 (tailscale exit)
     env = dict(os.environ)
     if env.get("HEADLESS", "0") != "1":
         pass  # headed (default): inherits DISPLAY
