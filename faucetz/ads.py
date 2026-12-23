@@ -44,6 +44,12 @@ def view_ad(client, uid, duration, token, csrf):
     st, body, loc = client.request("GET", f"/view/{uid}/{name}", referer="/ads",
                                    extra_headers={"X-Requested-With": "XMLHttpRequest"})
     time.sleep(duration + SLACK)
+    ok, msg, csrf = verify(client, uid, name, token, csrf)
+    return ok, msg, csrf
+
+
+def verify(client, uid, name, token, csrf):
+    """Verify-only (the view stamp persists while retry:true — free retries)."""
     st2, body2, loc2 = client.request("POST", "/ajax/verify",
         data={"csrf_token": csrf, "uid": uid,
               "cf-turnstile-response": token, "c": name},

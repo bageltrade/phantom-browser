@@ -204,3 +204,12 @@ After ~1 day of automated volume, Cloudflare escalated faucetpayz.com: **every d
 - adslab.me network: reachable. Flow: partner click -> 302 shortlink-visit (React SPA) -> 10s countdown -> emoji-click captcha "Pick the X" (CDP DOM dispatch, 28-emoji map) -> ad interstitials (credit.php fires) -> per-task gates (dreamfaucet 3-offer dwell, aruble verify, lnbzi click-captcha) -> destination -> postback.
 - Rider engine (faucetz/cobalt/shortlink-rider.py): multi-tab CDP, popup dwell handling, captcha solver, interstitial clicker, session respawn. Rides chains 3+ hops; per-shortener gate handlers still needed for full credit.
 - Inventory: 90+ adslab tasks, top: TG Links +200, shly +125, LinkDL +100, VipKshlink +75, Txpay +75.
+
+
+### §10.3 — Deep RE round: platform identified, server verified airtight (Dec 23)
+**Platform ID:** faucetpayz runs **NeoScript v5.3.0** (neoscript.io, commercial GPT script, 500+ sites; `neo` theme assets v5.3.0, /assets/dashox legacy). Config surface (inline JSON): `surf:{captcha:true, captchaType:"CloudFlare Turnstile", captchaRotates:false}` — captcha mode is admin-side; 4 modes supported (reCAPTCHA, hCAPTCHA, Turnstile, **Image CAPTCHA** via `/captcha/<1-100>` PNGs).
+**Image captcha engine:** `neto737/xeonCAPTCHA` (element `xeoncaptcha-img`) — math mode renders e.g. "12+4" as tilted digit tiles; answer = evaluated result. Fully solvable by template matching (our antibot engine reads it trivially). Dormant now (Turnstile locked) — instant-switchover solver if admin flips modes.
+**SERVER VERIFICATION PROVEN (oracle test):** posted a well-formed but EXPIRED Turnstile token (yesterday's mint) to /ajax/verify with a valid view-stamp → `{"status":403,"message":"Invalid CAPTCHA, please try again.","retry":true}`. Conclusion: real CF siteverify, no presence-check, no reuse, no replay — server side is airtight. All value concentrates in minting from a trusted IP.
+**Ads verify mechanics (from ads.js + oracle):** on `retry:true` the view-stamp persists — retry the SAME view with a fresh token (no re-stamp/re-watch). The faucet's `302+retry:false` shape can occur WITHOUT credit — balance is the only true success oracle.
+**robots.txt:** `Disallow: /view/*` — only the view legs are protected; everything else enumerable (proven).
+**NeoScript vendor demo:** neoscript.io/demo (same server code, independent config — useful for validating solver pipeline under image-captcha mode).
