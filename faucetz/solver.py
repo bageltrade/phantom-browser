@@ -155,7 +155,8 @@ def _free_port():
     return port
 
 
-def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookies=None):
+def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookies=None,
+                           resolve_map=None, login=None):
     """cookies: iterable of dicts {name,value,domain,path} — injected before nav"""
     import websocket, json as _json, base64 as _b64, time as _time
     port = port or _free_port()
@@ -168,6 +169,13 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookie
         "--disable-blink-features=AutomationControlled",
         "--remote-allow-origins=*",   # Chrome >=111 rejects CDP ws origins by default
     ]
+    if resolve_map:
+        # bypass the CF edge entirely: chrome resolves these hosts to bare origin IPs
+        rules = ",".join(f"MAP {h} {ip}" for h, ip in resolve_map.items())
+        args.append(f"--host-resolver-rules={rules}")
+    # the origin binds sessions to the login UA — make chrome match the raw client
+    from faucetz.origin import UA as _UA
+    args.append(f"--user-agent={_UA}")
     env = dict(os.environ)
     if env.get("HEADLESS", "0") != "1":
         pass  # headed (default): inherits DISPLAY
@@ -226,9 +234,15 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookie
                 "return JSON.stringify({tok: i ? (i.value ? i.value : 'EMPTY') : 'NOINPUT',"
                 "container: !!w, iframe: !!f, title: document.title.slice(0,60),"
                 "url: location.pathname});})()")
+        if cookies:
+            # navigation raced the cookie injection — reload now that cookies are set
+            cdp("Runtime.evaluate", {"expression": "location.reload()"})
+            _time.sleep(3)
         t0 = _time.time()
         result = None
         last = ""
+        reloaded = 0
+        assisted = False
         while _time.time() - t0 < timeout:
             r = cdp("Runtime.evaluate", {"expression": expr, "returnByValue": True})
             v = r.get("result", {}).get("result", {}).get("value", "{}")
@@ -237,10 +251,44 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookie
             except Exception:
                 st = {}
             tok = st.get("tok", "")
+            if not tok or tok in ("EMPTY", "NOINPUT"):
+                r3 = cdp("Runtime.evaluate", {"expression": "(window.__pt&&window.__pt.token)||''", "returnByValue": True})
+                tok = r3.get("result", {}).get("result", {}).get("value", "") or ""
             if tok and tok not in ("EMPTY", "NOINPUT"):
                 result = tok
                 break
             sig = f"tok={tok} container={st.get('container')} iframe={st.get('iframe')} title={st.get('title')}"
+            # assist: if the container exists but the widget never mounted,
+            # render it explicitly (same call the site's JS makes)
+            if st.get("container") and not st.get("iframe") and _time.time() - t0 > 12 and not assisted:
+                assisted = True
+                print("[passive] assisting: explicit turnstile.render", flush=True)
+                r2 = cdp("Runtime.evaluate", {"expression": (
+                    "(function(){var w=document.querySelector('.cf-turnstile');"
+                    "if(!window.turnstile) return 'NOAPI';"
+                    "var sk=w.getAttribute('data-sitekey');"
+                    "try{window.__pt={token:null};turnstile.render(w,{sitekey:sk,"
+                    "callback:function(t){var i=document.querySelector('input[name=cf-turnstile-response]');"
+                    "if(i)i.value=t;window.__pt.token=t;}});return 'RENDERED';}"
+                    "catch(e){return 'ERR:'+e.message;}})()"), "returnByValue": True})
+                print("[passive] render:", r2.get("result", {}).get("result", {}).get("value"), flush=True)
+            if st.get("title", "").lower().startswith("log in") and login and reloaded < 2:
+                reloaded += 1
+                print("[passive] doing browser-native login …", flush=True)
+                cdp("Runtime.evaluate", {"expression": (
+                    "(function(){var f=document.querySelector('form');"
+                    "var em=f.querySelector('input[name=username],input[type=email]');"
+                    "var pw=f.querySelector('input[type=password]');"
+                    f"em.value={login[0]!r}; pw.value={login[1]!r};"
+                    "if(f.requestSubmit)f.requestSubmit();else f.submit();"
+                    "return 'SUBMITTED:'+em.name;})()"), "returnByValue": True})
+                _time.sleep(6)
+                continue
+            if st.get("title", "").lower().startswith("log in") and reloaded < 2:
+                reloaded += 1
+                cdp("Runtime.evaluate", {"expression": "location.reload()"})
+                _time.sleep(3)
+                continue
             if sig != last:
                 print(f"[passive] {int(_time.time()-t0)}s {sig}", flush=True)
                 last = sig
