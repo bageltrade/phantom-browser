@@ -130,6 +130,31 @@ def mint_turnstile(url, sitekey, timeout=120, proxy=None):
 # instead loads the target page and lets the PAGE'S OWN JS render the
 # non-interactive widget, then reads the token from the hidden input via CDP.
 
+def _chrome_bin():
+    from shutil import which
+    env_bin = os.environ.get("CHROME_BIN")
+    if env_bin and os.path.exists(env_bin):
+        return env_bin
+    for cand in ("/home/user/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome",
+                 "/tmp/chrome-linux64/chrome"):
+        if os.path.exists(cand):
+            return cand
+    for exe in ("google-chrome", "chromium-browser", "chromium"):
+        p = which(exe)
+        if p:
+            return p
+    raise RuntimeError("no chrome found — set CHROME_BIN")
+
+
+def _free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
 def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None):
     import websocket, json as _json, base64 as _b64, time as _time
     port = port or _free_port()
