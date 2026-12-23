@@ -295,7 +295,7 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookie
                 print(f"[passive] {int(_time.time()-t0)}s {sig}", flush=True)
                 last = sig
             _time.sleep(2)
-        return result
+        return (result, int(_time.time() - t0))
     finally:
         try:
             if ws:

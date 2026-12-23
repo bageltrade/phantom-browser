@@ -23,6 +23,8 @@ def _mint_cookies(c):
 def mint(c, timeout=150):
     tok, el = solver.mint_turnstile_passive(
         MINT_URL, timeout=timeout, cookies=_mint_cookies(c), resolve_map=RESOLVE)
+    if not tok:
+        raise RuntimeError(f"no token minted in {el}s (window closed)")
     return tok, el
 
 
