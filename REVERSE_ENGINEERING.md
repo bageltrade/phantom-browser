@@ -169,3 +169,24 @@ Run the solver as a sidecar (`PORT=1407`); when phantom's captcha report hits
 the token into the page form (or use the returned token in an act-driven fetch).
 This gives phantom full Turnstile capability on any host, including locked-down origins
 via the host-map trick (`--host-resolver-rules=MAP domain origin-ip`).
+
+
+## 10. faucetz — the integrated repo pipeline (shipped)
+
+Everything linked into `faucetz/` (no browser engine, no CF edge):
+
+| Module | Role |
+|---|---|
+| `solver.py` | vendored B00H0O/cloudflare-solver sidecar: auto-build (cargo), auto-launch (**HEADLESS=0 + Xvfb :99** — headed raw-CDP is the config CF's client gating accepts; headless silently never boots the widget), **self-heal** (kill chrome pool + restart + retry on any 500/timeout), optional proxy passthrough |
+| `origin.py` | origin-direct client (+ CONNECT-tunnel proxy mode for IP-consistent runs) |
+| `antibot.py` | template solver w/ repo + data-overlay template banks (styles learned: digit, word-glyphs, pixel-3d, plain, purple, green 3d — 14 values incl. 7) |
+| `session.py` | persistent bsid session + auto-relogin (env or `data/credentials.json`, gitignored) |
+| `cli.py` | `python3 -m faucetz.cli status / claim / watch` |
+
+**Live-proven twice: 226 → 231 → 236 Tokens (+10).** Chain per claim: sidecar mint (~9-60s when CF issues; tokens are 794 chars, `1.`-prefixed) → fresh origin csrf → antibot solve → POST → `retry:false` + balance delta + History.
+
+### Operational findings
+- CF Turnstile **issuance throttles per IP after volume**: mints succeed after idle windows, fail (`websocket read timed out` >60s) in bursts — including bursts caused by phantom's challenge cycles on the same risk pool. Space claims / rotate exits for heavy use; on a residential IP (e.g. the phone) expect free minting.
+- Solver chrome pool wedges under back-to-back mints → the self-heal (SIGKILL chrome pool, fresh sidecar, retry) is mandatory, not optional.
+- Puzzle values observed so far: 1,3,4,5,6,7,8,10,50,101,202,500,505 (6 art styles). Unknowns auto-save to `faucetz/data/templates/` for labeling.
+- phantom got `POST /container/new {"args":[...]}` (per-container chromium flags) + `POST /cookies` (session injection) out of this work — v0.3.6+ features.
