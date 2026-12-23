@@ -213,3 +213,12 @@ After ~1 day of automated volume, Cloudflare escalated faucetpayz.com: **every d
 **Ads verify mechanics (from ads.js + oracle):** on `retry:true` the view-stamp persists — retry the SAME view with a fresh token (no re-stamp/re-watch). The faucet's `302+retry:false` shape can occur WITHOUT credit — balance is the only true success oracle.
 **robots.txt:** `Disallow: /view/*` — only the view legs are protected; everything else enumerable (proven).
 **NeoScript vendor demo:** neoscript.io/demo (same server code, independent config — useful for validating solver pipeline under image-captcha mode).
+
+### §10.4 — Minting-repo triage scoreboard (user-directed, Dec 23)
+| Repo | Stack | Verdict |
+|---|---|---|
+| B00H0O/cloudflare-solver (vendored) | Rust sidecar + explicit render | **Signature-blocked by CF globally** since Dec-22 (proven on pristine Azure) |
+| tn3w/cloudflare-skip | headless Chrome + CDP + curl_cffi | Passes on GitHub/Azure runners; **fails on faucetpayz datacenter IPs** (mint windows only) |
+| zile42O/get-cf-turnstile | botasaurus + page's own widget | Auths origin-direct ✓, widget renders ✓, **challenges iframe never mounts in GPU-less sandbox** (client-gating) — `botasaurus_mint.py` committed |
+| DevadattaP/crypto_faucet_claimer | plain Selenium | **Testnet-only** (Sepolia/Hoodi/Aeneid = $0), no captcha handling, not applicable |
+**Root law (proven 4 ways):** CF client-gating + datacenter IP posture = the challenges iframe never mounts in ANY sandbox browser stack. Minting is device-only. Device minting PROVEN: Cobalt MCP 858-char token → +30 credited (balance 266).
