@@ -34,3 +34,13 @@ the embedded bank:
 `node` test harness: extract `TPL` + engine from the userscript, run against a live
 puzzle dump, compare with `faucetz.antibot.solve_puzzle` — outputs are identical
 (codes + phrase values, including the 2<->3 and alternative-assignment repairs).
+
+
+## AdSurfer (`faucetpayz-ads.user.js`) — paid-to-click automation
+
+Reverse-engineered from `ads.js v5.3.0-2`: each ad opens `/view/{uid}/{name}` (random
+32-hex name) which records `(name, start)` in the session; after `duration + 2s`
+`POST /ajax/verify` credits the view with `{csrf_token, uid, cf-turnstile-response, c=name}`.
+The script runs the whole circuit (10 ads / ~55s watch time when stocked), chains the
+rotating csrf tokens, mints each view's Turnstile token naturally in the WebView, and
+loops. Repo-side equivalent: `faucetz/ads.py` + `python3 -m faucetz.cli ads`.

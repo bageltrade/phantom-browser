@@ -30,7 +30,7 @@ class OriginClient:
                     k, v = kv.split("=", 1)
                     self.cookies[k.strip()] = v.strip()
 
-    def request(self, method, path, data=None, timeout=25, referer="/"):
+    def request(self, method, path, data=None, timeout=25, referer="/", extra_headers=None):
         payload = urlencode(data).encode() if data else None
         ctx = ssl.create_default_context()
         if self.proxy:
@@ -63,6 +63,8 @@ class OriginClient:
             hdrs["Origin"] = f"https://{self.host}"
         if referer:
             hdrs["Referer"] = f"https://{self.host}{referer}"
+        if extra_headers:
+            hdrs.update(extra_headers)
         req = (f"{method} {path} HTTP/1.1\r\n"
                + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n")
         s.sendall(req.encode() + (payload or b""))
