@@ -28,7 +28,7 @@ while time.time() < time.time() + BUDGET:
     except Exception as e:
         log(f"session check: {str(e)[:60]}")
     try:
-        tok = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
+        tok, _mel = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
                                      resolve_map={'faucetpayz.com': '192.99.154.214'})
     except Exception as e:
         tok = None; log(f"mint error: {str(e)[:70]}")
@@ -43,7 +43,7 @@ while time.time() < time.time() + BUDGET:
     for i, ad in enumerate(items):
         if i > 0:
             try:
-                tok = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
+                tok, _mel = mint_turnstile_passive('https://faucetpayz.com/ads', timeout=105, cookies=None,
                                              resolve_map={'faucetpayz.com': '192.99.154.214'})
             except Exception:
                 tok = None
