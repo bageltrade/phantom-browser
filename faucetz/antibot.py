@@ -13,11 +13,11 @@ from PIL import Image, ImageFilter
 
 from .config import TPL_REPO, TPL_LEARN
 
-WORD_TPL = {1: ["word-one.png", "word-1-p.png"], 5: ["word-five.png", "word-five-2.png", "word-5-q.png"],
-            8: ["word-eight.png"], 10: ["word-ten.png", "word-10-p.png"],
+WORD_TPL = {2: ["word-2-script.png"], 9: ["word-9-script.png"], 1: ["word-one.png", "word-1-p.png"], 5: ["word-five.png", "word-five-2.png", "word-5-q.png", "word-5-script.png"],
+            8: ["word-eight.png", "word-8-script.png"], 10: ["word-ten.png", "word-10-p.png"],
             6: ["word-six.png", "word-6-p.png"], 3: ["word-three.png"],
             4: ["word-four.png"], 7: ["word-7-p.png"]}
-NUM_TPL = {8: ["num-8.png"], 1: ["num-1.png"], 5: ["num-5.png", "num-5-s3.png"],
+NUM_TPL = {2: ["num-2-p.png"], 9: ["num-9-p.png"], 8: ["num-8.png", "num-8-p.png"], 1: ["num-1.png"], 5: ["num-5.png", "num-5-s3.png", "num-5-p.png"],
            10: ["num-10.png"], 202: ["num-202.png", "num-202-s5.png"],
            101: ["num-101.png", "num-101-s5.png"],
            500: ["num-500.png", "num-500-s5.png"], 50: ["num-50.png"],
@@ -176,6 +176,7 @@ def solve_puzzle(phrase_im, word_ims, words, nums, numw, tag=""):
         if len(wide) == len(word_ims):
             blobs = wide
     values = []
+    phrase_alts = []
     if len(blobs) != len(word_ims):
         p = save_unknown(f"phrase-full-{tag}", phrase_im)
         problems.append(f"segmentation {len(blobs)} vs {len(word_ims)} -> {p}")
@@ -188,6 +189,7 @@ def solve_puzzle(phrase_im, word_ims, words, nums, numw, tag=""):
                 problems.append(f"phrase blob {i} unreadable -> {p}")
             else:
                 values.append(ranked[0][1])
+                phrase_alts.append([(v, d) for d, v in ranked[:4] if d <= 0.40])
     mapping = []
     for code, im in word_ims:
         g = norm_img(im)
@@ -198,18 +200,22 @@ def solve_puzzle(phrase_im, word_ims, words, nums, numw, tag=""):
         ranked = _best_val(g, words) + _best_val(g, numw) + _best_val(g, nums)
         (d0, v0), rest = ranked[0], ranked[1:]
         d1 = rest[0][0] if rest else 1.0
-        if d0 <= 0.34 and (d1 - d0) >= 0.04:
-            mapping.append((code, v0))
+        # same-font words cluster tightly: keep top alternatives for phrase-
+        # constrained repair instead of hard-rejecting on the margin
+        alts = [(v, d) for d, v in ranked[:4] if d <= 0.40]
+        if d0 <= 0.34:
+            mapping.append((code, v0, alts))
         else:
             p = save_unknown(f"word-{tag}-{code}", im)
             ranked_s = ", ".join(f"{v}:{d:.3f}" for d, v in ranked[:5])
             problems.append(f"word {code} unreadable -> {p} [{ranked_s}]")
-            mapping.append((code, None))
+            mapping.append((code, None, alts))
     if problems:
         return None, "; ".join(problems)
-    word_vals = [v for _, v in mapping]
+    word_vals = [v for _, v, _ in mapping]
     if sorted(values) != sorted(word_vals):
         fixed = None
+        _phrase_repair_done = False
         for i, v in enumerate(values):
             alt = 3 if v == 2 else (2 if v == 3 else None)
             if alt and sorted(values[:i] + [alt] + values[i + 1:]) == sorted(word_vals):
@@ -217,13 +223,52 @@ def solve_puzzle(phrase_im, word_ims, words, nums, numw, tag=""):
                 break
         if fixed:
             values = fixed
-        else:
-            return None, f"phrase {values} vs words {word_vals} mismatch"
+        elif True:
+            # phrase-constrained repair: search each word's ranked alternatives
+            # for the assignment whose multiset equals the phrase values
+            import itertools
+            pools = [[v0] + [a for a, _ in alts if a != v0]
+                     for _, v0, alts in mapping if alts is not None]
+            codes_pool = [c for c, v0, alts in mapping if alts is not None]
+            want = sorted(values)
+            best_assign, best_cost = None, None
+            for combo in itertools.product(*pools):
+                if sorted(combo) != want:
+                    continue
+                cost = 0.0
+                for (a, dd), v in zip([(c, None) for c in codes_pool], combo):
+                    pass
+                # recompute real distances
+                cost = sum(next(d for vv, d in alts if vv == v)
+                           for (_, _, alts), v in zip([m for m in mapping if m[2] is not None], combo))
+                if best_cost is None or cost < best_cost:
+                    best_cost, best_assign = cost, combo
+            if best_assign is None:
+                # phrase-side repair: the phrase blobs themselves can be misread
+                if phrase_alts and len(phrase_alts) == len(values):
+                    import itertools as _it
+                    pools2 = [[v0 for v0, _ in alts] or [values[i]]
+                              for i, alts in enumerate(phrase_alts)]
+                    want2 = sorted(word_vals)
+                    for combo in _it.product(*pools2):
+                        if sorted(combo) == want2:
+                            values = list(combo)
+                            fixed = True
+                            break
+                    if fixed:
+                        word_vals = [v for _, v, _ in mapping]
+                    else:
+                        return None, f"phrase {values} vs words {word_vals} mismatch (no alt assignment)"
+                else:
+                    return None, f"phrase {values} vs words {word_vals} mismatch (no alt assignment)"
+            mapping = [(c, v, alts) for (c, _, alts), v in zip(
+                [m for m in mapping if m[2] is not None], best_assign)]
+            word_vals = [v for _, v, _ in mapping]
     used, order = set(), []
     for v in values:
-        hit = next((c for c, vv in mapping if vv == v and c not in used), None)
+        hit = next((c for c, vv, _ in mapping if vv == v and c not in used), None)
         if hit is None:
             return None, f"value {v} has no word image"
         order.append(hit)
         used.add(hit)
-    return order, f"values={values} mapping={mapping}"
+    return order, f"values={values} mapping={[(c, v) for c, v, _ in mapping]}"
