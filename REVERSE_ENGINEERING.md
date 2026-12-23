@@ -195,3 +195,12 @@ Everything linked into `faucetz/` (no browser engine, no CF edge):
 ### §10.1 — CF escalation (Dec 23): datacenter wall + stub signatures
 After ~1 day of automated volume, Cloudflare escalated faucetpayz.com: **every datacenter-class IP now gets the managed interstitial ("Just a moment...")** — proven on a pristine Azure Codespace (fresh IP, fresh machine, fresh fingerprint): interstitial blocks page load; the vendored solver stalls ("websocket read timed out") for ANY sitekey (2captcha demo too); passive natural-load hits the interstitial pre-page. CF also signature-detects the B00H0O stub pattern (explicit turnstile.render + token-promise polling). Neither IP rotation, nor fingerprint change, nor machine change helps — it's ASN-posture-based.
 **Working counters shipped:** `mint_turnstile_passive()` in solver.py — headed Chrome + CDP cookie injection + natural page render + token read from `input[name=cf-turnstile-response]` (evades stub signatures entirely). This is the primary mint path on residential connections; expect the interstitial to auto-pass there (real-device trust). All datacenter attempts are dead until CF relaxes the posture (days?) or a residential exit is used.
+
+
+### §10.2 — PTC ads + shortlinks (Dec 23)
+**PTC /ads (fully automated):** protocol RE'd from ads.js v5.3.0-2 — click leg GET /view/{uid}/{random-32hex-name} records (name,start) in session; wait duration+2s; XHR POST /ajax/verify {csrf_token, uid, cf-turnstile-response, c=name} -> {status:200}; csrf chains per view. ~10 ads/circuit, 18-30 Tokens each. Engine: faucetz/ads.py + auto-prober. Userscript: AdSurfer.
+**Shortlinks (~15k Tokens/day potential, 2 networks):**
+- offerwall.me network: IP-blocks datacenter outright (403 even with chrome TLS impersonation + fresh sig + referer). Needs residential.
+- adslab.me network: reachable. Flow: partner click -> 302 shortlink-visit (React SPA) -> 10s countdown -> emoji-click captcha "Pick the X" (CDP DOM dispatch, 28-emoji map) -> ad interstitials (credit.php fires) -> per-task gates (dreamfaucet 3-offer dwell, aruble verify, lnbzi click-captcha) -> destination -> postback.
+- Rider engine (faucetz/cobalt/shortlink-rider.py): multi-tab CDP, popup dwell handling, captcha solver, interstitial clicker, session respawn. Rides chains 3+ hops; per-shortener gate handlers still needed for full credit.
+- Inventory: 90+ adslab tasks, top: TG Links +200, shly +125, LinkDL +100, VipKshlink +75, Txpay +75.
