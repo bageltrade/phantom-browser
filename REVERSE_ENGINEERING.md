@@ -190,3 +190,8 @@ Everything linked into `faucetz/` (no browser engine, no CF edge):
 - Solver chrome pool wedges under back-to-back mints → the self-heal (SIGKILL chrome pool, fresh sidecar, retry) is mandatory, not optional.
 - Puzzle values observed so far: 1,3,4,5,6,7,8,10,50,101,202,500,505 (6 art styles). Unknowns auto-save to `faucetz/data/templates/` for labeling.
 - phantom got `POST /container/new {"args":[...]}` (per-container chromium flags) + `POST /cookies` (session injection) out of this work — v0.3.6+ features.
+
+
+### §10.1 — CF escalation (Dec 23): datacenter wall + stub signatures
+After ~1 day of automated volume, Cloudflare escalated faucetpayz.com: **every datacenter-class IP now gets the managed interstitial ("Just a moment...")** — proven on a pristine Azure Codespace (fresh IP, fresh machine, fresh fingerprint): interstitial blocks page load; the vendored solver stalls ("websocket read timed out") for ANY sitekey (2captcha demo too); passive natural-load hits the interstitial pre-page. CF also signature-detects the B00H0O stub pattern (explicit turnstile.render + token-promise polling). Neither IP rotation, nor fingerprint change, nor machine change helps — it's ASN-posture-based.
+**Working counters shipped:** `mint_turnstile_passive()` in solver.py — headed Chrome + CDP cookie injection + natural page render + token read from `input[name=cf-turnstile-response]` (evades stub signatures entirely). This is the primary mint path on residential connections; expect the interstitial to auto-pass there (real-device trust). All datacenter attempts are dead until CF relaxes the posture (days?) or a residential exit is used.
