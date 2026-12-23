@@ -155,7 +155,8 @@ def _free_port():
     return port
 
 
-def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None):
+def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None, cookies=None):
+    """cookies: iterable of dicts {name,value,domain,path} — injected before nav"""
     import websocket, json as _json, base64 as _b64, time as _time
     port = port or _free_port()
     chrome = _chrome_bin()
@@ -209,16 +210,40 @@ def mint_turnstile_passive(url, timeout=120, host="127.0.0.1", port=None):
                     return m
 
         cdp("Runtime.enable")
+        if cookies:
+            cdp("Network.enable")
+            for ck in cookies:
+                p = {"name": ck["name"], "value": ck["value"],
+                     "domain": ck.get("domain", ".faucetpayz.com"),
+                     "path": ck.get("path", "/")}
+                try:
+                    cdp("Network.setCookie", p)
+                except Exception as ce:
+                    print("[passive] cookie inject failed:", ck["name"], ce, flush=True)
         expr = ("(function(){var i=document.querySelector('input[name=cf-turnstile-response]');"
-                "return i ? (i.value ? i.value : 'EMPTY') : 'NOINPUT';})()")
+                "var w=document.querySelector('.cf-turnstile');"
+                "var f=document.querySelector('iframe[src*=challenges]');"
+                "return JSON.stringify({tok: i ? (i.value ? i.value : 'EMPTY') : 'NOINPUT',"
+                "container: !!w, iframe: !!f, title: document.title.slice(0,60),"
+                "url: location.pathname});})()")
         t0 = _time.time()
         result = None
+        last = ""
         while _time.time() - t0 < timeout:
             r = cdp("Runtime.evaluate", {"expression": expr, "returnByValue": True})
-            v = r.get("result", {}).get("result", {}).get("value", "")
-            if v and v not in ("EMPTY", "NOINPUT"):
-                result = v
+            v = r.get("result", {}).get("result", {}).get("value", "{}")
+            try:
+                st = _json.loads(v)
+            except Exception:
+                st = {}
+            tok = st.get("tok", "")
+            if tok and tok not in ("EMPTY", "NOINPUT"):
+                result = tok
                 break
+            sig = f"tok={tok} container={st.get('container')} iframe={st.get('iframe')} title={st.get('title')}"
+            if sig != last:
+                print(f"[passive] {int(_time.time()-t0)}s {sig}", flush=True)
+                last = sig
             _time.sleep(2)
         return result
     finally:
