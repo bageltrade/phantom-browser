@@ -113,15 +113,17 @@ class ChainMachine:
             time.sleep(11)
             self.close_tab(t2["id"])
         T, P, C = json.dumps(d["token"]), json.dumps(d["page"]), json.dumps(d["csrf"])
+        AD = json.dumps(d["adId"])
+        body_step = "JSON.stringify({token:" + T + ",page:Number(" + P + "),_csrf:" + C + "})"
         self.js(ws, "(function(){window.__S=null;(async()=>{"
-                f"const fd=new FormData();fd.append('token',{T});fd.append('page',{P});fd.append('_csrf',{C});"
-                f"fd.append('ad_id',{json.dumps(d['adId'])});fd.append('v','0');"
+                "const fd=new FormData();fd.append('token'," + T + ");fd.append('page'," + P + ");"
+                "fd.append('_csrf'," + C + ");fd.append('ad_id'," + AD + ");fd.append('v','0');"
                 "const b=await fetch('/safelink/api/banner',{method:'POST',credentials:'same-origin',body:fd,keepalive:true});"
-                "const bj=await b.json().catch(()=>({}));"
+                "const bj=await b.json().catch(function(){return {};});"
                 "const s=await fetch('/safelink/api/step',{method:'POST',credentials:'same-origin',"
                 "headers:{'Content-Type':'application/json','Accept':'application/json'},"
-                f"body:JSON.stringify({{token:{T},page:Number({P}),_csrf:{C}}})});"
-                "const sj=await s.json().catch(()=>({}));"
+                "body:" + body_step + "});"
+                "const sj=await s.json().catch(function(){return {};});"
                 "window.__S=JSON.stringify({banner:bj,step:sj});})();})()")
         res = None
         for _ in range(14):
@@ -144,10 +146,11 @@ class ChainMachine:
         for _ in range(3):
             time.sleep(13)   # failed step POSTs reset the cooldown: stay quiet
             self.js(ws, "(function(){window.__S2=null;(async()=>{"
-                    f"const s=await fetch('/safelink/api/step',{{method:'POST',credentials:'same-origin',"
+                    "const s=await fetch('/safelink/api/step',{method:'POST',credentials:'same-origin',"
                     "headers:{'Content-Type':'application/json','Accept':'application/json'},"
-                    f"body:JSON.stringify({{token:{T},page:Number({P}),_csrf:{C}}})}});"
-                    "const j=await s.json().catch(()=>({}));window.__S2=JSON.stringify({step:j});})();})()")
+                    "body:" + body_step + "});"
+                    "const j=await s.json().catch(function(){return {};});"
+                    "window.__S2=JSON.stringify({step:j});})();})()")
             for _ in range(10):
                 time.sleep(2)
                 try: r2 = self.js(ws, "window.__S2")
