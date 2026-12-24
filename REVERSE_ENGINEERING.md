@@ -222,3 +222,12 @@ After ~1 day of automated volume, Cloudflare escalated faucetpayz.com: **every d
 | zile42O/get-cf-turnstile | botasaurus + page's own widget | Auths origin-direct ✓, widget renders ✓, **challenges iframe never mounts in GPU-less sandbox** (client-gating) — `botasaurus_mint.py` committed |
 | DevadattaP/crypto_faucet_claimer | plain Selenium | **Testnet-only** (Sepolia/Hoodi/Aeneid = $0), no captcha handling, not applicable |
 **Root law (proven 4 ways):** CF client-gating + datacenter IP posture = the challenges iframe never mounts in ANY sandbox browser stack. Minting is device-only. Device minting PROVEN: Cobalt MCP 858-char token → +30 credited (balance 266).
+
+### §10.5 — ADSLAB→DREAMFAUCET CHAIN FULLY CRACKED — +200 CREDITED (Dec 23)
+Complete automated ride, one chrome: partner link -> adslab SPA (emoji captcha: synthetic MouseEvent on matching option) -> mein-ppc interstitial -> DreamFaucet gate:
+- Gate offers: per offer N: GET /safelink/gate/{T}/visit/N (impression) -> >=10s -> POST /safelink/api/gate {token,index,_csrf} (JSON). Visit-then-mark pairing; mark w/o visit = 400.
+- Gate Continue: POST /safelink/api/captcha {token,_csrf,uip} -> mein-ppc widget code -> GET captcha-widget.php?code -> challenge {type: rotate|quiz|oddone, banners[{img}], attempts_left:1} -> POST mein-ppc /api/captcha-solve.php {code,answer:idx} -> {ok,token} -> POST /safelink/api/captcha-verify {token,captcha_token,_csrf} -> {success,next:/s/CODE}. Vision answer: the ROTATED banner (sideways text) among 4 uprights; works at 1-shot.
+- /s/CODE splash: #btnContinue.
+- Claim steps /faucet/claim/{T}/{1-4}: 10s server timer; impression = REAL tab on /claim/{T}/ad?embed=1&ad=N (modal iframe url) for 11s; POST /safelink/api/banner (FormData token,page,_csrf,ad_id,v) -> POST /safelink/api/step {token,page,_csrf} -> {success,next_url,final}. Laws: failed step POST resets the 10s cooldown (never hammer — quiet 13s); "session expired" -> reload page; "does not need a sponsored ad click" -> banner already marked, go straight to step.
+- Final /s/ page -> #btnContinue -> tglinks.tech/finish -> adslab.me/shortlink-confirm -> **+200 Tokens credited (266->466)**.
+Machine: faucetz/cobalt/chain-machine.py (ChainMachine over CDP; needs chrome parked on the gate page with the ride complete through captcha).
